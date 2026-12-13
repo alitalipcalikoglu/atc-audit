@@ -1,3 +1,4 @@
+import { ApiKeyAuth as CoreApiKeyAuth } from '@atc-web/atc-service-core/auth';
 import { EventPublisher } from './events/event-publisher.js';
 import { ConfigError, EnvReader, parseApiKeys, parseTarget } from '@atc-web/atc-service-core/config';
 
@@ -53,12 +54,12 @@ export class Config {
     const keyPath = r.optional('TLS_KEY_PATH');
     if (Boolean(certPath) !== Boolean(keyPath)) throw new ConfigError('TLS_CERT_PATH and TLS_KEY_PATH must be set together');
 
-    const anchorWebhookUrl = r.optional('ANCHOR_WEBHOOK_URL') || null;
+    const anchorWebhookUrl = r.url('ANCHOR_WEBHOOK_URL') || null; // https only, http with ALLOW_INSECURE_URLS=true (a local install)
     const anchorPrivateKeyPath = r.optional('ANCHOR_PRIVATE_KEY_PATH') || null;
     if (anchorWebhookUrl && !anchorPrivateKeyPath) throw new ConfigError('ANCHOR_WEBHOOK_URL requires ANCHOR_PRIVATE_KEY_PATH — there is nothing to push without anchors being enabled');
 
     return new Config({
-      port: r.integer('PORT', 3005, { min: 0, max: 65535 }),
+      port: r.port('PORT', 3005),
       host: r.optional('HOST') || '0.0.0.0',
       logLevel: r.optional('LOG_LEVEL') || 'info',
       trustProxy: r.boolean('TRUST_PROXY', false),
@@ -93,7 +94,7 @@ export class Config {
    * @returns {ApiKey[]}
    */
   static #parseApiKeys(raw) {
-    return parseApiKeys(raw, 'AUDIT_API_KEYS', { roles: ['read', 'write', 'readwrite'], minSecretLength: Config.MIN_SECRET_LENGTH, roleErrorMessage: () => 'must be read, write or readwrite' })
+    return parseApiKeys(raw, 'AUDIT_API_KEYS', { roles: [...CoreApiKeyAuth.ROLES], minSecretLength: Config.MIN_SECRET_LENGTH })
       .map(({ id, secret, role }) => ({ id, secret, role: /** @type {KeyRole} */ (role) }));
   }
 

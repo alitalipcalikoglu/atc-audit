@@ -23,7 +23,8 @@ export class ApiKeyAuth {
   }
 
   /**
-   * Route-level guard. Returns a `preHandler` that rejects keys lacking the capability.
+   * Route-level guard, registered as `preValidation` so a key without the role gets 403 before the body is
+   * validated. Core `GRANTS`: `admin` and `readwrite` satisfy both `read` and `write`.
    * @param {'read'|'write'} need
    */
   static require(need) {

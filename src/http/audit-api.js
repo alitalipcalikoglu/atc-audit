@@ -97,8 +97,8 @@ export class AuditApi {
       errorResponseBuilder: (_request, context) => Object.assign(new Error(`rate limit exceeded, retry in ${context.after}`), { statusCode: 429, code: 'RATE_LIMITED' }),
     });
     const s = this.service;
-    const read = { preHandler: ApiKeyAuth.require('read') };
-    const write = { preHandler: ApiKeyAuth.require('write') };
+    const read = { preValidation: ApiKeyAuth.require('read') };
+    const write = { preValidation: ApiKeyAuth.require('write') };
 
     // ---- ingest
     api.post('/events', { ...write, schema: { body: Schemas.event } }, async (request, reply) => {
@@ -174,7 +174,7 @@ export class AuditApi {
   /** @param {FastifyInstance} ops */
   #registerMetrics(ops) {
     ops.addHook('onRequest', this.auth.hook);
-    ops.get('/metrics', { logLevel: 'warn', preHandler: ApiKeyAuth.require('read') }, async (_request, reply) => {
+    ops.get('/metrics', { logLevel: 'warn', preValidation: ApiKeyAuth.require('read') }, async (_request, reply) => {
       const c = this.events.counts();
       const head = this.events.head();
       reply.type('text/plain; version=0.0.4; charset=utf-8');

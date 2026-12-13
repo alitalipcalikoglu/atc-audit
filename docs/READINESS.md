@@ -25,8 +25,8 @@ for idempotent ingest, indexed for every filter field), `checkpoints` (one row p
 holding the hash of the last row deleted), and `anchors` (Stage 4, schema v2 — one row per signed
 periodic checkpoint of the chain head: `seq PRIMARY KEY`, `hash`, `at`, `key_id`, `signature`; empty
 unless `ANCHOR_PRIVATE_KEY_PATH` is set). Same migration mechanism as every service (`user_version`,
-one transaction per migration, WAL, `synchronous=NORMAL`) — the v1→v2 migration that adds `anchors`
-is this service's first real schema migration since the Stage 3 mechanism was built.
+one transaction per migration, WAL, `synchronous=NORMAL`); 2 migrations so far (v1 the events and retention
+tables, v2 `anchors`).
 
 ## Health endpoint
 
@@ -34,7 +34,8 @@ is this service's first real schema migration since the Stage 3 mechanism was bu
 
 ## Readiness endpoint
 
-`GET /ready`: `db.ping()`, cached 10 s. No side effects.
+`GET /ready`: `db.ping()`, cached 10 s. No side effects. A failure answers `503 { status: 'unavailable', error: 'a
+dependency is not ready' }` and logs the cause (never returned: the route needs no credentials).
 
 ## Graceful shutdown
 

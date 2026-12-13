@@ -42,7 +42,11 @@ test('Config: rejects bad input', () => {
   const bad = (/** @type {Record<string,string>} */ o, /** @type {RegExp} */ re) => assert.throws(() => Config.fromEnv(testEnv(o)), (e) => e instanceof ConfigError && re.test(e.message));
   bad({ AUDIT_API_KEYS: '' }, /AUDIT_API_KEYS is required/);
   bad({ AUDIT_API_KEYS: 'shop:short' }, /at least 32/);
-  bad({ AUDIT_API_KEYS: `shop:${'a'.repeat(40)}:admin` }, /must be read, write or readwrite/);
+  bad({ AUDIT_API_KEYS: `shop:${'a'.repeat(40)}:owner` }, /must be one of/);
+  bad({ PORT: '0', ALLOW_EPHEMERAL_PORT: '' }, /ALLOW_EPHEMERAL_PORT/);
+  bad({ WEBHOOK_OUT_URL: 'http://h:3009', WEBHOOK_OUT_API_KEY: 'k', ALLOW_INSECURE_URLS: '' }, /ALLOW_INSECURE_URLS/);
+  bad({ ANCHOR_PRIVATE_KEY_PATH: './keys/anchor-private.pem', ANCHOR_WEBHOOK_URL: 'http://collector.local/anchors', ALLOW_INSECURE_URLS: '' }, /ALLOW_INSECURE_URLS/);
+  assert.deepEqual(Config.fromEnv(testEnv({ AUDIT_API_KEYS: `ops:${'z'.repeat(40)}:admin` })).apiKeys.map((k) => k.role), ['admin'], 'admin is a role');
   bad({ AUDIT_API_KEYS: `shop:${'a'.repeat(40)},shop:${'b'.repeat(40)}` }, /ids must be unique/);
   bad({ AUDIT_API_KEYS: `a:${'a'.repeat(40)},b:${'a'.repeat(40)}` }, /secrets must be unique/);
   bad({ TLS_CERT_PATH: '/x.pem' }, /must be set together/);

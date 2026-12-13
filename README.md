@@ -74,7 +74,7 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | GET | `/v1/stats` | read | Window aggregates for `hours` (default 24): outcomes, sources, top actions, actors, failures. |
 | GET | `/metrics` | read | Prometheus text: totals, per source, last hour, oldest age, head seq, database size, uptime. |
 
-Error codes: `VALIDATION_FAILED`, `INVALID_EVENT`, `TIMESTAMP_INVALID`, `META_TOO_LARGE`, `BATCH_TOO_LARGE`, `EVENT_NOT_FOUND`, `INVALID_CURSOR`, `RANGE_TOO_LARGE`, `UNAUTHORIZED`, `FORBIDDEN`, `RATE_LIMITED`.
+Error codes: `VALIDATION_FAILED`, `INVALID_EVENT`, `TIMESTAMP_INVALID`, `INVALID_CURSOR`, `RANGE_TOO_LARGE` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `EVENT_NOT_FOUND`, `NOT_FOUND` (404); `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `META_TOO_LARGE`, `BATCH_TOO_LARGE` (413); `RATE_LIMITED` (429). Full contract: [openapi.yaml](openapi.yaml).
 
 ### Recording from a service
 
@@ -101,7 +101,7 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md).
 
 ## Configuration
 
-All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `AUDIT_API_KEYS` (`id:secret[:role]`, comma separated, secrets ≥ 32 chars).
+All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `AUDIT_API_KEYS` (`id:secret[:role]`, comma separated, secrets ≥ 32 chars; the platform roles `read`, `write`, `readwrite` (default), `admin`, which does everything `readwrite` does; a key without the role gets `403 FORBIDDEN` before the body is validated). `ANCHOR_WEBHOOK_URL` and `WEBHOOK_OUT_URL` must be `https`; `ALLOW_INSECURE_URLS=true` allows `http` for a local install.
 
 ## Security notes
 

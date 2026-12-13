@@ -277,3 +277,11 @@ test('API: verify fails when the chain is shorter than its latest anchor; anchor
   assert.deepEqual([r.statusCode, json(r).error.code], [400, 'INVALID_EVENT'], 'with redaction off, nesting is still bounded');
   assert.match(json(r).error.message, /nesting deeper than 64 levels/);
 });
+
+test('contract: the role check runs before body validation', async (t) => {
+  const { app } = await buildApp();
+  t.after(() => app.close());
+  const denied = await app.inject({ method: 'POST', url: '/v1/events', headers: bearer(READ_KEY), payload: { nonsense: true } });
+  assert.equal(denied.statusCode, 403, 'a read key is refused before its invalid body is looked at');
+  assert.equal(JSON.parse(denied.body).error.code, 'FORBIDDEN');
+});

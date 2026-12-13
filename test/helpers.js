@@ -13,6 +13,8 @@ export const WRITE_KEY = 'w'.repeat(40);
 export function testEnv(overrides = {}) {
   return {
     PORT: '0',
+    ALLOW_EPHEMERAL_PORT: 'true',
+    ALLOW_INSECURE_URLS: 'true',
     AUDIT_API_KEYS: `shop:${RW_KEY},console:${READ_KEY}:read,worker:${WRITE_KEY}:write`,
     DB_PATH: ':memory:',
     LOG_LEVEL: 'silent',
