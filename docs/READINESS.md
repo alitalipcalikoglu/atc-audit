@@ -41,8 +41,15 @@ dependency is not ready' }` and logs the cause (never returned: the route needs 
 
 SIGTERM/SIGINT → stop the hourly maintenance timer → stop the anchor timer, if anchors are
 configured (an anchor mid-flight is not interrupted — it is synchronous DB work — only the *next*
-scheduled tick is what "stop" prevents) → `app.close()` (an in-flight export finishes streaming) →
-close the database → exit. Force-exit at 30 s; PM2 `kill_timeout` 35 000 ms.
+scheduled tick is what "stop" prevents; an anchor webhook in flight ends within `ANCHOR_WEBHOOK_TIMEOUT_MS`)
+→ `app.close()` (an in-flight export finishes streaming) → `publisher.close(publisherCloseMs)` (the
+webhook-out event publisher drains for at most one delivery timeout) → close the database → exit 0. The
+force-exit budget is derived, not fixed: `Config.forceExitMs` = 10 000 (request drain; an export still
+streaming past it is cut and the client resumes with its cursor) + `ANCHOR_WEBHOOK_TIMEOUT_MS` (5 000) +
+`WEBHOOK_OUT_TIMEOUT_MS` (5 000, also the bound when events are off) + 5 000 margin = 25 000 ms by default;
+PM2 `kill_timeout` is 30 000 ms and must stay above it (`test/shutdown.test.js` checks the default). This
+service is the audit sink itself, so there is no audit drain step here. An unhandled rejection runs the
+same steps and exits 1.
 
 ## Resource limits
 

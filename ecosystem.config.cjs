@@ -19,7 +19,10 @@ module.exports = {
       max_memory_restart: '300M',
       wait_ready: true,         // process.send('ready') after listen()
       listen_timeout: 10000,
-      kill_timeout: 35000,      // SIGTERM → finish in-flight requests and exports → exit (internal force-exit at 30s)
+      // SIGTERM → timers stop → finish in-flight requests and exports → publisher drain → close. Must exceed the service's own
+      // force-exit (Config.forceExitMs = 10 000 request drain + ANCHOR_WEBHOOK_TIMEOUT_MS + WEBHOOK_OUT_TIMEOUT_MS (5000 when
+      // events are off) + 5000 margin = 10 000 + 5 000 + 5 000 + 5 000 = 25 000 ms with the default .env); raise it when you raise those.
+      kill_timeout: 30000,
       merge_logs: true,
       env: { NODE_ENV: 'production' },
     },

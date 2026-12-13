@@ -43,6 +43,24 @@ export class Config {
     Object.freeze(this);
   }
 
+  /** Bound on the in-flight requests `app.close()` waits for; an export still streaming past it is cut and resumed by the client with its cursor. */
+  static EXPORT_DRAIN_MS = 10_000;
+  /** Room for the close calls (server, database) after the drains. */
+  static SHUTDOWN_MARGIN_MS = 5_000;
+  /** How long the event publisher may keep delivering at shutdown when no webhook-out target sets its own timeout. */
+  static PUBLISHER_CLOSE_MS = 5_000;
+
+  /** Bound on the event publisher's drain at shutdown: one delivery timeout. */
+  get publisherCloseMs() { return this.webhookOut?.timeoutMs ?? Config.PUBLISHER_CLOSE_MS; }
+
+  /**
+   * Force-exit budget of a graceful shutdown: the request drain, the anchor webhook a tick may be
+   * posting (`ANCHOR_WEBHOOK_TIMEOUT_MS`), the event publisher's drain and a margin for the close calls.
+   * This service is the audit sink itself and forwards nothing, so there is no audit drain budget here.
+   * PM2's `kill_timeout` in `ecosystem.config.cjs` must exceed it.
+   */
+  get forceExitMs() { return Config.EXPORT_DRAIN_MS + this.anchorWebhookTimeoutMs + this.publisherCloseMs + Config.SHUTDOWN_MARGIN_MS; }
+
   /**
    * @param {NodeJS.ProcessEnv} [env]
    * @returns {Config}

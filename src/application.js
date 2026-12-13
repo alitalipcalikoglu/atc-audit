@@ -78,13 +78,14 @@ export class Application {
       this.anchorer = new Anchorer({ service: this.service, webhook, log: app.log.child({ component: 'anchorer' }), options: { intervalMs: config.anchorIntervalMin * 60_000 } });
     }
     const { shutdown } = Lifecycle.install({
-      forceExitMs: 30_000,
+      // Order and budget: core README "Shutdown order"; forceExitMs is derived in Config, kill_timeout in ecosystem.config.cjs exceeds it.
+      forceExitMs: config.forceExitMs,
       log: app.log,
       steps: [
         () => this.maintenance?.stop(),
         () => this.anchorer?.stop(),
         () => this.app?.close(),
-        () => this.publisher.close(),
+        () => this.publisher.close(config.publisherCloseMs),
         () => this.db.close(),
       ],
     });

@@ -103,6 +103,8 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md).
 
 All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `AUDIT_API_KEYS` (`id:secret[:role]`, comma separated, secrets ≥ 32 chars; the platform roles `read`, `write`, `readwrite` (default), `admin`, which does everything `readwrite` does; a key without the role gets `403 FORBIDDEN` before the body is validated). `ANCHOR_WEBHOOK_URL` and `WEBHOOK_OUT_URL` must be `https`; `ALLOW_INSECURE_URLS=true` allows `http` for a local install.
 
+Shutdown budget: the force-exit budget is 10 000 (request drain) + `ANCHOR_WEBHOOK_TIMEOUT_MS` + `WEBHOOK_OUT_TIMEOUT_MS` (5 000 when events are off) + 5 000 = 25 000 ms by default; PM2's `kill_timeout` (30 000) must stay above it when you raise either timeout. This service is the audit sink and forwards nothing, so it has no `AUDIT_DRAIN_MS`. See [docs/READINESS.md](docs/READINESS.md).
+
 ## Security notes
 
 - API keys compared in constant time; per-key rate limit; read/write separation; bodies capped at `BODY_LIMIT`; unknown fields rejected; `Cache-Control: no-store` on every response.
