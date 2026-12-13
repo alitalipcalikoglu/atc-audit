@@ -31,6 +31,7 @@
  * @property {number} metaMaxBytes
  * @property {string[]} redactKeys       Lower-case, normalised (no `_` or `-`).
  * @property {number} clockSkewSec       How far in the future a client `at` may be.
+ * @property {number} maxBackdateSec     How far in the past a client `at` may be; 0 = unlimited.
  * @property {number} exportMaxRows
  * @property {number} verifyMaxRows
  * @property {string|null} anchorPrivateKeyPath        PEM, PKCS#8, Ed25519. Anchors are off when null.
@@ -134,6 +135,8 @@
  * @property {string} [requestId]
  * @property {number} [from]        Inclusive lower bound on `at` (ms).
  * @property {number} [to]          Exclusive upper bound on `at` (ms).
+ * @property {number} [receivedFrom]  Inclusive lower bound on `received_at` (ms): the server clock, which a writer cannot choose.
+ * @property {number} [receivedTo]    Exclusive upper bound on `received_at` (ms).
  */
 
 /** @typedef {import('fastify').FastifyBaseLogger} Logger */

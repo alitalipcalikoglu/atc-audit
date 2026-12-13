@@ -34,6 +34,8 @@ All filters combine with AND.
 | `ip` | Exact address |
 | `requestId` | Join with your logs |
 | `from`, `to` | ISO 8601 on `at`; `from` inclusive, `to` exclusive |
+| `receivedFrom`, `receivedTo` | Same, on `receivedAt` (the server clock): what arrived in a window, whatever `at` the writer sent |
+| `order` | `at` (default, newest event time first) or `seq` (newest ingested first; a backdated event cannot hide here) |
 
 Everything a user did today:
 
@@ -71,4 +73,4 @@ rcurl $AUDIT/v1/events/5a0c…
 ## Not available
 
 - Free-text search inside `meta`. Put the values you need to filter on into `actor`, `target`, `action` or `requestId`; export to your analytics store for ad-hoc questions.
-- Sorting other than newest first. Use `from`/`to` windows to walk forward.
+- Sorting other than newest first (by `at` or by `seq`). Use `from`/`to` windows, or the export, to walk forward.

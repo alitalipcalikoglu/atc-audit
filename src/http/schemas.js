@@ -52,16 +52,20 @@ export class Schemas {
     requestId: Schemas.shortId,
     from: { type: 'string', format: 'date-time' },
     to: { type: 'string', format: 'date-time' },
+    receivedFrom: { type: 'string', format: 'date-time' },
+    receivedTo: { type: 'string', format: 'date-time' },
   };
+
+  static order = { type: 'string', enum: ['at', 'seq'] };
 
   static listQuery = {
     type: 'object', additionalProperties: false,
-    properties: { ...Schemas.filter, limit: { type: 'string', pattern: '^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$' }, cursor: { type: 'string', maxLength: 128 } },
+    properties: { ...Schemas.filter, order: Schemas.order, limit: { type: 'string', pattern: '^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$' }, cursor: { type: 'string', maxLength: 128 } },
   };
 
   static exportQuery = {
     type: 'object', additionalProperties: false,
-    properties: { ...Schemas.filter, format: { type: 'string', enum: ['ndjson', 'csv'] } },
+    properties: { ...Schemas.filter, order: Schemas.order, format: { type: 'string', enum: ['ndjson', 'csv'] } },
   };
 
   static verifyQuery = {

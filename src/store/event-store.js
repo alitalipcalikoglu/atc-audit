@@ -35,6 +35,8 @@ export class FilterSql {
     }
     if (f.from !== undefined) { clauses.push('at >= ?'); params.push(f.from); }
     if (f.to !== undefined) { clauses.push('at < ?'); params.push(f.to); }
+    if (f.receivedFrom !== undefined) { clauses.push('received_at >= ?'); params.push(f.receivedFrom); }
+    if (f.receivedTo !== undefined) { clauses.push('received_at < ?'); params.push(f.receivedTo); }
     return { where: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params };
   }
 }
@@ -171,16 +173,19 @@ export class EventStore {
   }
 
   /**
-   * Newest first by event time, keyset pagination on (at, seq).
+   * Newest first by event time (`order: 'at'`, keyset on (at, seq)) or by ingestion (`order: 'seq'`,
+   * which a writer cannot influence by choosing `at`).
    * @param {EventFilter} filter
-   * @param {{ limit: number, before?: { at: number, seq: number } }} page
+   * @param {{ limit: number, before?: { at: number, seq: number }, order?: 'at'|'seq' }} page
    * @returns {EventRow[]}
    */
-  list(filter, { limit, before }) {
+  list(filter, { limit, before, order = 'at' }) {
     const { where, params } = FilterSql.build(filter);
-    const cursor = before ? `${where ? `${where} AND` : 'WHERE'} (at < ? OR (at = ? AND seq < ?))` : where;
-    const stmt = this.#cached(`SELECT ${EventStore.COLUMNS} FROM events ${cursor} ORDER BY at DESC, seq DESC LIMIT ?`);
-    return /** @type {EventRow[]} */ (stmt.all(...params, ...(before ? [before.at, before.at, before.seq] : []), limit));
+    const bySeq = order === 'seq';
+    const cursor = before ? `${where ? `${where} AND` : 'WHERE'} ${bySeq ? 'seq < ?' : '(at < ? OR (at = ? AND seq < ?))'}` : where;
+    const stmt = this.#cached(`SELECT ${EventStore.COLUMNS} FROM events ${cursor} ORDER BY ${bySeq ? 'seq DESC' : 'at DESC, seq DESC'} LIMIT ?`);
+    const bounds = before ? (bySeq ? [before.seq] : [before.at, before.at, before.seq]) : [];
+    return /** @type {EventRow[]} */ (stmt.all(...params, ...bounds, limit));
   }
 
   /**
@@ -191,11 +196,12 @@ export class EventStore {
    * A fresh statement per call keeps each export's cursor independent.
    * @param {EventFilter} filter
    * @param {number} maxRows
+   * @param {'at'|'seq'} [order]  `seq` (default): ingestion order, complete and stable for a consumer that keeps the last seq; `at`: event time.
    * @returns {IterableIterator<EventRow>}
    */
-  iterate(filter, maxRows) {
+  iterate(filter, maxRows, order = 'seq') {
     const { where, params } = FilterSql.build(filter);
-    const stmt = this.db.prepare(`SELECT ${EventStore.COLUMNS} FROM events ${where} ORDER BY at ASC, seq ASC LIMIT ?`);
+    const stmt = this.db.prepare(`SELECT ${EventStore.COLUMNS} FROM events ${where} ORDER BY ${order === 'seq' ? 'seq ASC' : 'at ASC, seq ASC'} LIMIT ?`);
     return /** @type {IterableIterator<EventRow>} */ (stmt.iterate(...params, maxRows));
   }
 

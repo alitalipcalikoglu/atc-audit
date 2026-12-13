@@ -30,6 +30,7 @@ export class Config {
     this.metaMaxBytes = v.metaMaxBytes;
     this.redactKeys = v.redactKeys;
     this.clockSkewSec = v.clockSkewSec;
+    this.maxBackdateSec = v.maxBackdateSec;
     this.exportMaxRows = v.exportMaxRows;
     this.verifyMaxRows = v.verifyMaxRows;
     this.anchorPrivateKeyPath = v.anchorPrivateKeyPath;
@@ -74,6 +75,7 @@ export class Config {
       metaMaxBytes: r.integer('META_MAX_BYTES', 8_192, { min: 256, max: 1_048_576 }),
       redactKeys: Config.#parseRedactKeys(r.optional('REDACT_KEYS')),
       clockSkewSec: r.integer('CLOCK_SKEW_SEC', 300, { min: 0, max: 86_400 }),
+      maxBackdateSec: r.integer('MAX_BACKDATE_SEC', 86_400, { min: 0, max: 31_536_000 }),
       exportMaxRows: r.integer('EXPORT_MAX_ROWS', 100_000, { min: 100 }),
       verifyMaxRows: r.integer('VERIFY_MAX_ROWS', 100_000, { min: 100 }),
       anchorPrivateKeyPath,

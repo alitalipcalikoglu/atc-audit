@@ -243,6 +243,9 @@ paths:
         - $ref: '#/components/parameters/RequestIdFilter'
         - $ref: '#/components/parameters/FromFilter'
         - $ref: '#/components/parameters/ToFilter'
+        - $ref: '#/components/parameters/ReceivedFromFilter'
+        - $ref: '#/components/parameters/ReceivedToFilter'
+        - $ref: '#/components/parameters/OrderParam'
         - $ref: '#/components/parameters/LimitParam'
         - $ref: '#/components/parameters/CursorParam'
       responses:
@@ -274,9 +277,9 @@ paths:
       tags: [events]
       summary: Ingest up to 5000 events in one call.
       description: >-
-        Always `201`, even when every item in the batch turns out to be a duplicate — the batch
-        response distinguishes `accepted`/`duplicates` counts and per-item `duplicate` flags
-        instead of the single-event route's `200`/`201` split. No `Location` header.
+        `201` when at least one event was stored, `200` when every item in the batch turned out
+        to be a duplicate; the response distinguishes `accepted`/`duplicates` counts and per-item
+        `duplicate` flags. No `Location` header.
       x-required-role: write
       requestBody:
         required: true
@@ -285,6 +288,12 @@ paths:
             schema:
               $ref: '#/components/schemas/EventBatchCreate'
       responses:
+        '200':
+          description: Nothing new; every item was a duplicate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventBatchCreateResponse'
         '201':
           description: Batch processed (accepted and/or duplicate items).
           content:
@@ -340,6 +349,9 @@ paths:
         - $ref: '#/components/parameters/RequestIdFilter'
         - $ref: '#/components/parameters/FromFilter'
         - $ref: '#/components/parameters/ToFilter'
+        - $ref: '#/components/parameters/ReceivedFromFilter'
+        - $ref: '#/components/parameters/ReceivedToFilter'
+        - $ref: '#/components/parameters/OrderParam'
         - $ref: '#/components/parameters/FormatParam'
       responses:
         '200':
@@ -621,6 +633,21 @@ components:
       in: query
       description: Exclusive upper bound on event `at`.
       schema: { type: string, format: date-time }
+    ReceivedFromFilter:
+      name: receivedFrom
+      in: query
+      description: Inclusive lower bound on `receivedAt` (the server clock, which a writer cannot choose).
+      schema: { type: string, format: date-time }
+    ReceivedToFilter:
+      name: receivedTo
+      in: query
+      description: Exclusive upper bound on `receivedAt`.
+      schema: { type: string, format: date-time }
+    OrderParam:
+      name: order
+      in: query
+      description: "`at`: event time; `seq`: ingestion order, which a backdated `at` cannot influence. Default `at` for the list, `seq` for the export."
+      schema: { type: string, enum: [at, seq] }
     LimitParam:
       name: limit
       in: query

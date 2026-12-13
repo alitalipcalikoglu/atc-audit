@@ -9,20 +9,25 @@ import { createHash } from 'node:crypto';
  * serialisation can be hashed.
  */
 export class Canonical {
+  /** Deepest nesting accepted; bounds the recursion on unredacted input. */
+  static MAX_DEPTH = 64;
+
   /**
    * @param {unknown} value
+   * @param {number} [depth]
    * @returns {string}
    */
-  static stringify(value) {
+  static stringify(value, depth = 0) {
+    if (depth > Canonical.MAX_DEPTH) throw new TypeError(`nesting deeper than ${Canonical.MAX_DEPTH} levels cannot be canonicalised`);
     if (value === null || typeof value !== 'object') {
       if (typeof value === 'number' && !Number.isFinite(value)) throw new TypeError('non-finite number cannot be canonicalised');
       if (typeof value === 'bigint') throw new TypeError('bigint cannot be canonicalised');
       return JSON.stringify(value === undefined ? null : value);
     }
-    if (Array.isArray(value)) return `[${value.map((v) => Canonical.stringify(v)).join(',')}]`;
+    if (Array.isArray(value)) return `[${value.map((v) => Canonical.stringify(v, depth + 1)).join(',')}]`;
     const obj = /** @type {Record<string, unknown>} */ (value);
     const keys = Object.keys(obj).filter((k) => obj[k] !== undefined).sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${Canonical.stringify(obj[k])}`).join(',')}}`;
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${Canonical.stringify(obj[k], depth + 1)}`).join(',')}}`;
   }
 }
 

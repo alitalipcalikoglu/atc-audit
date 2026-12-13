@@ -1,6 +1,6 @@
 # Exporting
 
-`GET /v1/events/export` streams every matching event oldest first, using the same filters as [querying](query.md). Nothing is buffered server-side, so a million-row export uses constant memory.
+`GET /v1/events/export` streams every matching event oldest first by `seq` (ingestion order; `order=at` sorts by event time instead), using the same filters as [querying](query.md). Nothing is buffered server-side, so a million-row export uses constant memory.
 
 ## NDJSON (default)
 

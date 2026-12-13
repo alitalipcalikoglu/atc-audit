@@ -45,6 +45,8 @@ export class Views {
     if (q.outcome !== undefined) f.outcome = /** @type {EventFilter['outcome']} */ (q.outcome);
     if (q.from !== undefined) f.from = Date.parse(q.from);
     if (q.to !== undefined) f.to = Date.parse(q.to);
+    if (q.receivedFrom !== undefined) f.receivedFrom = Date.parse(q.receivedFrom);
+    if (q.receivedTo !== undefined) f.receivedTo = Date.parse(q.receivedTo);
     return f;
   }
 }

@@ -63,9 +63,9 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | GET | `/health`, `/ready`, `/v1/info` | none | Liveness; readiness (database answers, cached 10 s); service identity (version, API version, capabilities, schema version, service-core version). |
 | POST | `/v1/events` | write | Record one event. `201`, or `200` with `duplicate: true`. |
 | POST | `/v1/events/batch` | write | `{ events: [...] }`, up to `MAX_BATCH`, one transaction. |
-| GET | `/v1/events` | read | Newest first; filters `source`, `action`, `actionPrefix`, `outcome`, `actorType`, `actorId`, `targetType`, `targetId`, `ip`, `requestId`, `from`, `to`; `limit` ≤ 200, `cursor`. |
+| GET | `/v1/events` | read | Newest first; filters `source`, `action`, `actionPrefix`, `outcome`, `actorType`, `actorId`, `targetType`, `targetId`, `ip`, `requestId`, `from`, `to`, `receivedFrom`, `receivedTo`; `order=at` (default) or `order=seq` (ingestion order, which a writer cannot influence); `limit` ≤ 200, `cursor`. |
 | GET | `/v1/events/:id` | read | One event. |
-| GET | `/v1/events/export` | read | Same filters, oldest first, streamed as `format=ndjson` (default) or `csv`, capped by `EXPORT_MAX_ROWS`. |
+| GET | `/v1/events/export` | read | Same filters, oldest first by `seq` (`order=at` for event time), streamed as `format=ndjson` (default) or `csv`, capped by `EXPORT_MAX_ROWS`. |
 | GET | `/v1/chain/head` | read | `{ seq, hash }` of the newest event. |
 | GET | `/v1/chain/verify` | read | Recompute the chain over `fromSeq..toSeq` (default all, ≤ `VERIFY_MAX_ROWS`); also checks any anchor in range, if anchors are configured. |
 | GET | `/v1/chain/anchors` | read | Anchors, newest first (`limit` ≤ 200, `cursor`; `{ items, nextCursor }`). |
@@ -106,7 +106,7 @@ All settings come from environment variables and are validated at startup. See [
 ## Security notes
 
 - API keys compared in constant time; per-key rate limit; read/write separation; bodies capped at `BODY_LIMIT`; unknown fields rejected; `Cache-Control: no-store` on every response.
-- `source` is derived from the key, never from the body. Client timestamps may not be more than `CLOCK_SKEW_SEC` in the future; `receivedAt` is always the server clock.
+- `source` is derived from the key, never from the body. Client timestamps may not be more than `CLOCK_SKEW_SEC` in the future nor more than `MAX_BACKDATE_SEC` (a day) in the past, so a writer cannot date an event out of the recent views; `receivedAt` is always the server clock and `receivedFrom`/`receivedTo` filter on it.
 - Hash chain over all stored fields with canonical JSON; verification detects modification, deletion and reordering. The chain has a single writer (one process per database).
 - CSV export neutralises formula injection; exports and lists run under the read role only.
 - Redaction is a safety net for accidental secrets in `meta`, not a substitute for not sending them.
@@ -143,7 +143,10 @@ against the old public key file if you kept a copy.
 
 **External anchoring — what `ANCHOR_WEBHOOK_URL` does and does not give you.** Setting it makes
 `Anchorer` also `POST` each anchor to that URL, best-effort (a failure is logged, never blocks or
-invalidates the anchor, which is already durably written to this service's own database first). This
+invalidates the anchor, which is already durably written to this service's own database first). `verify`
+reports a chain that is shorter than its latest local anchor (events removed from the end), but a
+restore of an older snapshot takes the anchors table back with it: only a copy of the anchors kept
+outside this host catches that. This
 is genuinely *a copy landing somewhere outside this service's own `DATA_DIR`* — not the SQLite file,
 not a second file in the same directory, which is not an external trust boundary at all (anyone who
 can tamper with the database can tamper with a second local file the same way, in the same

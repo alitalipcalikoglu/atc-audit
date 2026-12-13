@@ -78,7 +78,7 @@ export async function buildApp(overrides, anchorSigner = null, extra = {}) {
   const events = new EventStore(db);
   const service = new AuditService({
     events, redactor: new Redactor(config.redactKeys),
-    options: { maxBatch: config.maxBatch, metaMaxBytes: config.metaMaxBytes, clockSkewMs: config.clockSkewSec * 1000, verifyMaxRows: config.verifyMaxRows },
+    options: { maxBatch: config.maxBatch, metaMaxBytes: config.metaMaxBytes, clockSkewMs: config.clockSkewSec * 1000, maxBackdateMs: config.maxBackdateSec * 1000, verifyMaxRows: config.verifyMaxRows },
     anchorSigner, ...extra,
   });
   const app = await new AuditApi({ config, service, events, db, anchorSigner, version: readServiceVersion(import.meta.url) }).build();

@@ -32,7 +32,7 @@ export class Application {
     this.service = new AuditService({
       events: this.events,
       redactor: new Redactor(config.redactKeys),
-      options: { maxBatch: config.maxBatch, metaMaxBytes: config.metaMaxBytes, clockSkewMs: config.clockSkewSec * 1000, verifyMaxRows: config.verifyMaxRows },
+      options: { maxBatch: config.maxBatch, metaMaxBytes: config.metaMaxBytes, clockSkewMs: config.clockSkewSec * 1000, maxBackdateMs: config.maxBackdateSec * 1000, verifyMaxRows: config.verifyMaxRows },
       anchorSigner: this.anchorSigner,
       spike: new DeniedSpike(config.deniedSpike),
       publisher: this.publisher,

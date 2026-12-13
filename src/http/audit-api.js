@@ -110,8 +110,10 @@ export class AuditApi {
     api.post('/events/batch', { ...write, schema: { body: Schemas.batch } }, async (request, reply) => {
       const { events } = /** @type {{ events: EventInput[] }} */ (request.body);
       const out = s.ingest(request.apiKeyId, events);
-      return reply.code(201).send({
-        accepted: out.filter((o) => !o.duplicate).length,
+      const accepted = out.filter((o) => !o.duplicate).length;
+      // 200 when nothing new was stored, as for a duplicate single event.
+      return reply.code(accepted === 0 ? 200 : 201).send({
+        accepted,
         duplicates: out.filter((o) => o.duplicate).length,
         items: out.map((o) => ({ id: o.row.id, seq: Number(o.row.seq), clientId: o.row.client_id, duplicate: o.duplicate })),
       });
@@ -120,14 +122,14 @@ export class AuditApi {
     // ---- query
     api.get('/events', { ...read, schema: { querystring: Schemas.listQuery } }, async (request) => {
       const q = /** @type {Record<string, string|undefined>} */ (request.query);
-      const { items, nextCursor } = s.list(Views.filter(q), { limit: q.limit ? Number(q.limit) : 50, cursor: q.cursor });
+      const { items, nextCursor } = s.list(Views.filter(q), { limit: q.limit ? Number(q.limit) : 50, cursor: q.cursor, order: /** @type {'at'|'seq'|undefined} */ (q.order) });
       return { items: items.map(Views.event), nextCursor };
     });
 
     api.get('/events/export', { ...read, schema: { querystring: Schemas.exportQuery } }, async (request, reply) => {
       const q = /** @type {Record<string, string|undefined>} */ (request.query);
       const format = /** @type {'ndjson'|'csv'} */ (q.format ?? 'ndjson');
-      const rows = this.events.iterate(Views.filter(q), this.config.exportMaxRows);
+      const rows = this.events.iterate(Views.filter(q), this.config.exportMaxRows, /** @type {'at'|'seq'|undefined} */ (q.order) ?? 'seq');
       reply.type(Exporter.contentType(format));
       reply.header('content-disposition', `attachment; filename="audit-${new Date().toISOString().slice(0, 10)}.${format}"`);
       reply.header('x-export-max-rows', String(this.config.exportMaxRows));
@@ -182,7 +184,7 @@ export class AuditApi {
         `audit_events_total ${c.total}`,
         '# HELP audit_events_by_source Stored events per source.',
         '# TYPE audit_events_by_source gauge',
-        ...c.bySource.map((r) => `audit_events_by_source{source="${r.source}"} ${r.n}`),
+        ...c.bySource.map((r) => `audit_events_by_source{source="${String(r.source).replace(/[\\"\n]/g, '\\$&')}"} ${r.n}`),
         '# HELP audit_events_received_last_hour Events received in the last hour.',
         '# TYPE audit_events_received_last_hour gauge',
         `audit_events_received_last_hour ${c.lastHour}`,

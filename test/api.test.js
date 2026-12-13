@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { HashChain } from '../src/chain.js';
-import { READ_KEY, RW_KEY, WRITE_KEY, bearer, buildApp } from './helpers.js';
+import { READ_KEY, RW_KEY, WRITE_KEY, bearer, buildApp, testAnchorSigner } from './helpers.js';
 
 const AUDIT_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -31,7 +31,7 @@ test('API: health, ready, auth and roles', async (t) => {
 });
 
 test('API: ingest single event, source from key, redaction, idempotency', async (t) => {
-  const { app } = await buildApp();
+  const { app } = await buildApp({ MAX_BACKDATE_SEC: '0' }); // fixed past timestamps in this test
   t.after(() => app.close());
   const body = {
     id: 'aud_mgx1k2ab1111222233334444',
@@ -101,7 +101,7 @@ test('API: validation and limits', async (t) => {
 });
 
 test('API: batch, list with filters and cursor, export', async (t) => {
-  const { app } = await buildApp();
+  const { app } = await buildApp({ MAX_BACKDATE_SEC: '0' }); // fixed past timestamps in this test
   t.after(() => app.close());
   const events = [];
   for (let i = 0; i < 5; i++) {
@@ -114,6 +114,8 @@ test('API: batch, list with filters and cursor, export', async (t) => {
   assert.equal(json(batch).duplicates, 1);
   assert.equal(json(batch).items[5].duplicate, true);
   assert.equal(json(batch).items[5].id, json(batch).items[0].id);
+  const again = await app.inject({ method: 'POST', url: '/v1/events/batch', headers: bearer(RW_KEY), payload: { events } });
+  assert.deepEqual([again.statusCode, json(again).accepted, json(again).duplicates], [200, 0, 6], 'nothing new: 200, as for a duplicate single event');
 
   const list = (/** @type {string} */ qs) => app.inject({ url: `/v1/events?${qs}`, headers: bearer(READ_KEY) }).then(json);
   let page = await list('limit=2');
@@ -218,4 +220,60 @@ test('API: rate limit per key', async (t) => {
   assert.equal(limited.statusCode, 429);
   assert.equal(json(limited).error.code, 'RATE_LIMITED');
   assert.equal((await app.inject({ url: '/v1/chain/head', headers: bearer(RW_KEY) })).statusCode, 200);
+});
+
+test('API: backdating is bounded, receivedFrom/receivedTo and order=seq expose what a chosen `at` would hide, export is in seq order', async (t) => {
+  const { app } = await buildApp({ MAX_BACKDATE_SEC: '3600' });
+  t.after(() => app.close());
+  const now = Date.now();
+  const post = (/** @type {object} */ e) => app.inject({ method: 'POST', url: '/v1/events', headers: bearer(RW_KEY), payload: e });
+  const old = await post({ action: 'a.old', at: new Date(now - 2 * 3_600_000).toISOString() });
+  assert.deepEqual([old.statusCode, json(old).error.code], [400, 'TIMESTAMP_INVALID'], 'two hours back is over MAX_BACKDATE_SEC');
+  assert.equal((await post({ action: 'a.back', at: new Date(now - 30 * 60_000).toISOString() })).statusCode, 201, 'half an hour back is fine');
+  assert.equal((await post({ action: 'a.now' })).statusCode, 201);
+  const list = (/** @type {string} */ qs) => app.inject({ url: `/v1/events?${qs}`, headers: bearer(READ_KEY) }).then(json);
+  assert.deepEqual((await list('')).items.map((/** @type {any} */ e) => e.action), ['a.now', 'a.back'], 'by event time the backdated one sinks');
+  assert.deepEqual((await list('order=seq')).items.map((/** @type {any} */ e) => e.action), ['a.now', 'a.back']);
+  assert.deepEqual((await list(`from=${new Date(now - 60_000).toISOString()}`)).items.map((/** @type {any} */ e) => e.action), ['a.now'], 'an `at` window misses it');
+  assert.deepEqual((await list(`receivedFrom=${new Date(now - 60_000).toISOString()}`)).items.map((/** @type {any} */ e) => e.action), ['a.now', 'a.back'], 'a receivedAt window does not');
+  assert.deepEqual((await list(`receivedTo=${new Date(now - 60_000).toISOString()}`)).items, []);
+  const page = await list('order=seq&limit=1');
+  assert.deepEqual([page.items[0].action, (await list(`order=seq&limit=1&cursor=${page.nextCursor}`)).items[0].action], ['a.now', 'a.back'], 'the cursor pages by seq');
+  const exp = await app.inject({ url: '/v1/events/export', headers: bearer(READ_KEY) });
+  assert.deepEqual(exp.body.trim().split('\n').map((l) => JSON.parse(l).action), ['a.back', 'a.now'], 'export: ingestion order');
+  const byAt = await app.inject({ url: '/v1/events/export?order=at', headers: bearer(READ_KEY) });
+  assert.deepEqual(byAt.body.trim().split('\n').map((l) => JSON.parse(l).action), ['a.back', 'a.now']);
+  const open = await buildApp({ MAX_BACKDATE_SEC: '0' });
+  t.after(() => open.app.close());
+  assert.equal((await open.app.inject({ method: 'POST', url: '/v1/events', headers: bearer(RW_KEY), payload: { action: 'a.old', at: '2001-01-01T00:00:00.000Z' } })).statusCode, 201, '0 lifts the bound');
+});
+
+test('API: verify fails when the chain is shorter than its latest anchor; anchoring an unchanged head is a no-op, a rewritten one an error; metrics labels are escaped; deep meta is 400', async (t) => {
+  const { app, db, service } = await buildApp({ REDACT_KEYS: '-' }, testAnchorSigner());
+  t.after(() => app.close());
+  await app.inject({ method: 'POST', url: '/v1/events/batch', headers: bearer(RW_KEY), payload: { events: [{ action: 'a.b' }, { action: 'a.c' }, { action: 'a.d' }] } });
+  const anchor = service.anchor(Date.now());
+  assert.equal(anchor?.seq, 3);
+  assert.equal(service.anchor(Date.now()), null, 'same head, same hash: nothing to do, no conflict');
+  let v = json(await app.inject({ url: '/v1/chain/verify', headers: bearer(READ_KEY) }));
+  assert.equal(v.ok, true);
+  const h3 = /** @type {{ hash: string }} */ (db.raw.prepare('SELECT hash FROM events WHERE seq = 3').get()).hash;
+  db.raw.prepare("UPDATE events SET hash = 'tampered' WHERE seq = 3").run();
+  assert.throws(() => service.anchor(Date.now()), /rewritten after it was anchored/, 'same seq, another hash: not silently re-anchored');
+  db.raw.prepare('UPDATE events SET hash = ? WHERE seq = 3').run(h3);
+  db.raw.prepare('DELETE FROM events WHERE seq = 3').run();
+  v = json(await app.inject({ url: '/v1/chain/verify', headers: bearer(READ_KEY) }));
+  assert.deepEqual([v.ok, v.firstBroken], [false, 3]);
+  assert.match(v.reason, /anchor seq 3 exists: events were removed from the end/);
+  assert.throws(() => service.anchor(Date.now()), /events were removed from the end/);
+
+  service.ingest('shop"x', [{ action: 'a.f' }]);
+  const metrics = await app.inject({ url: '/metrics', headers: bearer(READ_KEY) });
+  assert.match(metrics.body, /audit_events_by_source\{source="shop\\"x"\} 1/);
+
+  /** @type {any} */ let deep = { leaf: 1 };
+  for (let i = 0; i < 200; i++) deep = { deep };
+  const r = await app.inject({ method: 'POST', url: '/v1/events', headers: bearer(RW_KEY), payload: { action: 'a.g', meta: deep } });
+  assert.deepEqual([r.statusCode, json(r).error.code], [400, 'INVALID_EVENT'], 'with redaction off, nesting is still bounded');
+  assert.match(json(r).error.message, /nesting deeper than 64 levels/);
 });

@@ -16,6 +16,7 @@ import { AuditError } from './errors.js';
  * @property {number} maxBatch
  * @property {number} metaMaxBytes
  * @property {number} clockSkewMs
+ * @property {number} maxBackdateMs  0 = unlimited.
  * @property {number} verifyMaxRows
  */
 
@@ -72,12 +73,18 @@ export class AuditService {
       at = Date.parse(e.at);
       if (Number.isNaN(at)) throw new AuditError('TIMESTAMP_INVALID', `events[${index}].at is not a valid ISO 8601 timestamp`, { index });
       if (at > now + this.options.clockSkewMs) throw new AuditError('TIMESTAMP_INVALID', `events[${index}].at is more than ${this.options.clockSkewMs / 1000}s in the future`, { index });
+      // Bounded below as well: a writer must not be able to date an event into the past so that recent views and exports never show it.
+      if (this.options.maxBackdateMs > 0 && at < now - this.options.maxBackdateMs) throw new AuditError('TIMESTAMP_INVALID', `events[${index}].at is more than ${this.options.maxBackdateMs / 1000}s in the past (MAX_BACKDATE_SEC)`, { index });
     }
     if (e.ip !== undefined && !isIP(e.ip)) throw new AuditError('INVALID_EVENT', `events[${index}].ip is not an IP address`, { index });
     /** @type {string|null} */
     let meta = null;
     if (e.meta !== undefined) {
-      meta = Canonical.stringify(this.redactor.apply(e.meta));
+      try {
+        meta = Canonical.stringify(this.redactor.apply(e.meta));
+      } catch (err) {
+        throw new AuditError('INVALID_EVENT', `events[${index}].meta: ${err instanceof Error ? err.message : String(err)}`, { index });
+      }
       const bytes = Buffer.byteLength(meta);
       if (bytes > this.options.metaMaxBytes) throw new AuditError('META_TOO_LARGE', `events[${index}].meta is ${bytes} bytes, limit ${this.options.metaMaxBytes}`, { index, bytes, max: this.options.metaMaxBytes });
     }
@@ -114,11 +121,11 @@ export class AuditService {
   /**
    * Newest first. Returns one extra row's worth of knowledge as `nextCursor`.
    * @param {EventFilter} filter
-   * @param {{ limit: number, cursor?: string }} page
+   * @param {{ limit: number, cursor?: string, order?: 'at'|'seq' }} page  `order`: `at` (default, event time) or `seq` (ingestion order).
    */
-  list(filter, { limit, cursor }) {
+  list(filter, { limit, cursor, order = 'at' }) {
     const before = cursor ? Cursor.decode(cursor) : undefined;
-    const rows = this.events.list(filter, { limit: limit + 1, before });
+    const rows = this.events.list(filter, { limit: limit + 1, before, order });
     const items = rows.slice(0, limit);
     const last = items.at(-1);
     return { items, nextCursor: rows.length > limit && last ? Cursor.encode(last) : null };
@@ -137,6 +144,10 @@ export class AuditService {
     const head = this.events.head();
     const min = this.events.minSeq();
     const anchors = { checked: 0, invalid: /** @type {{ seq: number, reason: string }[]} */ ([]) };
+    // A chain shorter than its latest anchor lost events from the end (a restore of an older snapshot
+    // takes the anchors table with it, so a copy of the anchors kept off-host is what catches that case).
+    const latest = this.events.latestAnchor();
+    if (latest && latest.seq > head.seq) return { ok: false, checked: 0, fromSeq: fromSeq ?? min, toSeq: toSeq ?? head.seq, firstBroken: head.seq + 1, head, reason: `chain head is seq ${head.seq} but anchor seq ${latest.seq} exists: events were removed from the end`, anchors };
     if (min === null) return { ok: true, checked: 0, fromSeq: null, toSeq: null, firstBroken: null, head, anchors };
     const from = fromSeq ?? min;
     const to = toSeq ?? head.seq;
@@ -190,7 +201,11 @@ export class AuditService {
     if (!this.anchorSigner) throw new Error('AuditService.anchor(): no anchorSigner configured (ANCHOR_PRIVATE_KEY_PATH)');
     const head = this.events.head();
     const last = this.events.latestAnchor();
-    if (last && last.seq === head.seq) return null;
+    if (last && last.seq > head.seq) throw new Error(`chain head is seq ${head.seq} but anchor seq ${last.seq} exists: events were removed from the end`);
+    if (last && last.seq === head.seq) {
+      if (last.hash === head.hash) return null;
+      throw new Error(`anchor seq ${last.seq} does not match the chain head hash: the chain was rewritten after it was anchored`);
+    }
     const signature = this.anchorSigner.sign({ seq: head.seq, hash: head.hash, at: now });
     return this.events.recordAnchor({ seq: head.seq, hash: head.hash, at: now, keyId: this.anchorSigner.keyId, signature });
   }
