@@ -9,6 +9,14 @@ export class Views {
     return { seq: Number(a.seq), hash: a.hash, at: new Date(Number(a.at)).toISOString(), keyId: a.key_id, signature: a.signature };
   }
 
+  /** @param {import('../types.js').HoldRow} h */
+  static hold(h) {
+    return {
+      id: h.id, source: h.source, from: new Date(Number(h.from_at)).toISOString(), to: new Date(Number(h.to_at)).toISOString(),
+      reason: h.reason, createdBy: h.created_by, createdAt: new Date(Number(h.created_at)).toISOString(),
+    };
+  }
+
   /** @param {EventRow} r */
   static event(r) {
     return {

@@ -23,6 +23,8 @@ tags:
     description: Event ingest and query.
   - name: chain
     description: Hash-chain head, verification and signed anchors.
+  - name: retention
+    description: Legal holds that retention never deletes.
   - name: stats
     description: Aggregate counters.
   - name: operational
@@ -64,16 +66,18 @@ paths:
       tags: [operational]
       summary: Readiness probe.
       description: >-
-        Runs `db.ping()`, cached for 10 seconds. `503` when the database is unreachable.
+        Runs `db.ping()`, cached for 10 seconds. `503` when the database is unreachable. Once the
+        scheduled chain self-check (`CHAIN_CHECK_HOURS`) has run, `chain` carries its last result; a
+        failed check answers `200` with `status: degraded` until a later check passes.
       security: []
       x-stack-visibility: public
       responses:
         '200':
-          description: Dependencies are healthy.
+          description: Dependencies are healthy (`ok`), or the database answers but the chain self-check failed (`degraded`).
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Health'
+                $ref: '#/components/schemas/Ready'
         '503':
           description: A dependency check failed.
           content:
@@ -228,7 +232,9 @@ paths:
       operationId: atc-audit.events.list
       tags: [events]
       summary: List events, newest first.
-      description: Keyset pagination via `cursor`/`nextCursor` (opaque, base64url `at:seq`).
+      description: >-
+        Newest first by `seq` (ingestion order, the default) or by event time with `order=at`. Keyset
+        pagination via `cursor`/`nextCursor` (opaque).
       x-required-role: read
       parameters:
         - $ref: '#/components/parameters/SourceFilter'
@@ -332,9 +338,12 @@ paths:
       tags: [events]
       summary: Stream matching events as NDJSON or CSV.
       description: >-
-        Oldest first, streamed without buffering the full result server-side, capped at
-        `EXPORT_MAX_ROWS` rows (reported via the `X-Export-Max-Rows` response header). Same
-        filters as `GET /v1/events`, minus pagination (`limit`/`cursor` do not apply here).
+        Oldest first (by `seq` unless `order=at`), streamed without buffering the full result
+        server-side, capped at `EXPORT_MAX_ROWS` rows (reported via the `X-Export-Max-Rows` response
+        header). Same filters as `GET /v1/events`. After the last row the `X-Next-Cursor` HTTP trailer
+        carries the continuation cursor (the last row streamed, or the `cursor` sent when no row
+        followed it); pass it back as `cursor` with the same filters to continue. A page with fewer
+        rows than `X-Export-Max-Rows` reached the end at the time it ran.
       x-required-role: read
       parameters:
         - $ref: '#/components/parameters/SourceFilter'
@@ -353,6 +362,7 @@ paths:
         - $ref: '#/components/parameters/ReceivedToFilter'
         - $ref: '#/components/parameters/OrderParam'
         - $ref: '#/components/parameters/FormatParam'
+        - $ref: '#/components/parameters/ExportCursorParam'
       responses:
         '200':
           description: >-
@@ -368,6 +378,16 @@ paths:
               description: The configured `EXPORT_MAX_ROWS` cap applied to this export.
               schema:
                 type: string
+            Trailer:
+              description: Always `x-next-cursor`; the value follows the body as an HTTP/1.1 chunked trailer.
+              schema:
+                type: string
+            X-Next-Cursor:
+              description: >-
+                Sent as a trailer after the body: opaque continuation cursor. Empty when no row was
+                streamed and no `cursor` was sent.
+              schema:
+                type: string
           content:
             application/x-ndjson:
               schema:
@@ -378,7 +398,7 @@ paths:
                 type: string
                 format: binary
         '400':
-          description: A query parameter failed validation.
+          description: A query parameter failed validation, or `cursor` is not a valid cursor (`INVALID_CURSOR`).
           content:
             application/json:
               schema:
@@ -545,11 +565,120 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
 
+  /v1/holds:
+    post:
+      operationId: atc-audit.holds.create
+      tags: [retention]
+      summary: Place a legal hold.
+      description: >-
+        Events whose `at` falls in `[from, to)` (of `source`, or of every source when it is omitted)
+        are never deleted by retention. Retention removes only a prefix of the chain, so a hold also
+        keeps every later event. Recorded in the chain itself as `atc-audit.hold.create` (source
+        `atc-audit`, actor the key id; the reason is not copied into the event). At most 100 holds.
+      x-required-role: admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HoldCreate'
+      responses:
+        '201':
+          description: The hold.
+          headers:
+            Location:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [hold]
+                properties:
+                  hold: { $ref: '#/components/schemas/Hold' }
+        '400':
+          description: The body failed validation, or `to` is not after `from` (`INVALID_HOLD`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          description: "`QUOTA_EXCEEDED` (the hold limit is reached) or `RATE_LIMITED`."
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    get:
+      operationId: atc-audit.holds.list
+      tags: [retention]
+      summary: List legal holds, newest first.
+      x-required-role: read
+      parameters:
+        - $ref: '#/components/parameters/HoldsLimitParam'
+        - $ref: '#/components/parameters/CursorParam'
+      responses:
+        '200':
+          description: A page of holds.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HoldList'
+        '400':
+          description: A query parameter failed validation, or `cursor` is not valid (`INVALID_CURSOR`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/holds/{id}:
+    delete:
+      operationId: atc-audit.holds.delete
+      tags: [retention]
+      summary: Release a legal hold.
+      description: >-
+        Irreversible for the events it protected: the next retention run may delete them. Recorded in
+        the chain as `atc-audit.hold.delete`.
+      x-required-role: admin
+      parameters:
+        - $ref: '#/components/parameters/HoldIdParam'
+      responses:
+        '200':
+          description: The released hold.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [hold]
+                properties:
+                  hold: { $ref: '#/components/schemas/Hold' }
+        '400':
+          description: "`id` is not a hold id."
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: "`HOLD_NOT_FOUND`."
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
   /v1/stats:
     get:
       operationId: atc-audit.stats.get
       tags: [stats]
-      summary: Aggregate counters over a trailing time window.
+      summary: Aggregate counters over a trailing time window, plus what retention is keeping.
       x-required-role: read
       parameters:
         - $ref: '#/components/parameters/HoursParam'
@@ -646,7 +775,7 @@ components:
     OrderParam:
       name: order
       in: query
-      description: "`at`: event time; `seq`: ingestion order, which a backdated `at` cannot influence. Default `at` for the list, `seq` for the export."
+      description: "`seq` (default): ingestion order, which a backdated `at` cannot influence; `at`: event time."
       schema: { type: string, enum: [at, seq] }
     LimitParam:
       name: limit
@@ -658,6 +787,21 @@ components:
       in: query
       description: Opaque keyset cursor from a previous page's `nextCursor`.
       schema: { type: string, maxLength: 128 }
+    ExportCursorParam:
+      name: cursor
+      in: query
+      description: Continue after the row named by a previous export's `X-Next-Cursor` trailer.
+      schema: { type: string, maxLength: 128 }
+    HoldsLimitParam:
+      name: limit
+      in: query
+      description: Page size, 1-200. Default 50.
+      schema: { type: string, pattern: '^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$' }
+    HoldIdParam:
+      name: id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/HoldId' }
     FormatParam:
       name: format
       in: query
@@ -745,10 +889,11 @@ components:
               type: string
               description: >-
                 Stable machine-readable code: `VALIDATION_FAILED`, `INVALID_EVENT`, `TIMESTAMP_INVALID`,
-                `INVALID_CURSOR`, `RANGE_TOO_LARGE` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `EVENT_NOT_FOUND`,
-                `NOT_FOUND` (unmatched route or a resource with no dedicated domain code, e.g. "no anchor has been
-                written yet", 404); `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `META_TOO_LARGE`,
-                `BATCH_TOO_LARGE` (413); `RATE_LIMITED` (429); `INTERNAL_ERROR` (500).
+                `INVALID_CURSOR`, `RANGE_TOO_LARGE`, `INVALID_HOLD` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403);
+                `EVENT_NOT_FOUND`, `HOLD_NOT_FOUND`, `NOT_FOUND` (unmatched route or a resource with no dedicated
+                domain code, e.g. "no anchor has been written yet", 404); `IDEMPOTENCY_MISMATCH`,
+                `IDEMPOTENCY_IN_PROGRESS` (409); `META_TOO_LARGE`, `BATCH_TOO_LARGE` (413); `QUOTA_EXCEEDED`,
+                `RATE_LIMITED` (429); `INTERNAL_ERROR` (500).
             message:
               type: string
             details:
@@ -759,6 +904,21 @@ components:
       required: [status]
       properties:
         status: { type: string, enum: [ok] }
+
+    Ready:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ok, degraded] }
+        chain:
+          type: object
+          required: [ok, at, seq]
+          properties:
+            ok: { type: boolean }
+            at: { type: string, format: date-time }
+            seq:
+              type: [integer, 'null']
+              description: The head verified (ok) or the first broken seq (failed).
 
     ReadyUnavailable:
       type: object
@@ -1047,6 +1207,22 @@ components:
       type: object
       required: [windowHours, since, total, byOutcome, bySource, topActions, topActors, topFailures]
       properties:
+        retention:
+          type: object
+          description: >-
+            Whole-store counts (not windowed): `held` events inside any legal hold; `retainedLonger`
+            events past `RETENTION_DAYS` kept by a longer `RETENTION_DAYS_BY_SOURCE`; `expiredKept`
+            events past their own retention still stored (held, or behind an event that must stay).
+          required: [days, bySource, holds, held, retainedLonger, expiredKept]
+          properties:
+            days: { type: integer }
+            bySource:
+              type: object
+              additionalProperties: { type: integer }
+            holds: { type: integer }
+            held: { type: integer }
+            retainedLonger: { type: integer }
+            expiredKept: { type: integer }
         windowHours: { type: integer }
         since: { type: string, format: date-time }
         total: { type: integer }
@@ -1088,3 +1264,39 @@ components:
             properties:
               action: { type: string }
               count: { type: integer }
+
+    HoldId:
+      type: string
+      pattern: '^hld_[0-9a-z]{6,12}[0-9a-f]{16}$'
+
+    HoldCreate:
+      type: object
+      additionalProperties: false
+      required: [from, to, reason]
+      properties:
+        source: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$', description: Omit to hold every source. }
+        from: { type: string, format: date-time, description: Inclusive, on the event time `at`. }
+        to: { type: string, format: date-time, description: Exclusive; must be after `from`. }
+        reason: { type: string, minLength: 1, maxLength: 500 }
+
+    Hold:
+      type: object
+      required: [id, source, from, to, reason, createdBy, createdAt]
+      properties:
+        id: { $ref: '#/components/schemas/HoldId' }
+        source: { type: [string, 'null'] }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        reason: { type: string }
+        createdBy: { type: string, description: Id of the API key that placed it. }
+        createdAt: { type: string, format: date-time }
+
+    HoldList:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Hold' }
+        nextCursor:
+          type: [string, 'null']

@@ -63,7 +63,6 @@ export class EventStore {
       bySeq: db.prepare(`SELECT ${C} FROM events WHERE seq = ?`),
       range: db.prepare(`SELECT ${C} FROM events WHERE seq >= ? AND seq <= ? ORDER BY seq ASC LIMIT ?`),
       minSeq: db.prepare(`SELECT MIN(seq) AS seq FROM events`),
-      firstKeptSeq: db.prepare(`SELECT MIN(seq) AS seq FROM events WHERE received_at >= ?`),
       maxSeq: db.prepare(`SELECT MAX(seq) AS seq FROM events`),
       deleteUpTo: db.prepare(`DELETE FROM events WHERE seq <= ?`),
       insertCheckpoint: db.prepare(`INSERT OR REPLACE INTO checkpoints (seq, hash, created_at) VALUES (?, ?, ?)`),
@@ -76,7 +75,8 @@ export class EventStore {
       statsAction: db.prepare(`SELECT action, COUNT(*) AS n FROM events WHERE at >= ? GROUP BY action ORDER BY n DESC LIMIT 10`),
       statsActor: db.prepare(`SELECT actor_type, actor_id, actor_name, COUNT(*) AS n FROM events WHERE at >= ? AND actor_id IS NOT NULL GROUP BY actor_type, actor_id ORDER BY n DESC LIMIT 10`),
       statsFailures: db.prepare(`SELECT action, COUNT(*) AS n FROM events WHERE at >= ? AND outcome <> 'success' GROUP BY action ORDER BY n DESC LIMIT 10`),
-      insertAnchor: db.prepare(`INSERT INTO anchors (seq, hash, at, key_id, signature) VALUES (?, ?, ?, ?, ?)`),
+      insertAnchor: db.prepare(`INSERT INTO anchors (seq, hash, at, key_id, signature) VALUES (?, ?, ?, ?, ?) ON CONFLICT (seq) DO NOTHING`),
+      anchorAt: db.prepare(`SELECT seq, hash, at, key_id, signature FROM anchors WHERE seq = ?`),
       latestAnchor: db.prepare(`SELECT seq, hash, at, key_id, signature FROM anchors ORDER BY seq DESC LIMIT 1`),
       anchorsRange: db.prepare(`SELECT seq, hash, at, key_id, signature FROM anchors WHERE seq >= ? AND seq <= ? ORDER BY seq ASC`),
       anchorsPage: db.prepare(`SELECT seq, hash, at, key_id, signature FROM anchors WHERE seq < ? ORDER BY seq DESC LIMIT ?`),
@@ -95,12 +95,13 @@ export class EventStore {
 
   /**
    * Store records in order inside one transaction. A record whose `clientId` was already
-   * seen for the same source is not stored again; the existing row is returned instead.
+   * seen for the same source is not stored again; the existing row is returned instead. Joins the
+   * caller's transaction when one is open (a hold written together with the event recording it).
    * @param {EventRecord[]} records
    * @returns {{ row: EventRow, duplicate: boolean }[]}
    */
   append(records) {
-    return this.db.transaction(() => {
+    const run = () => {
       let { hash: prev } = this.head();
       return records.map((r) => {
         if (r.clientId !== null) {
@@ -121,7 +122,8 @@ export class EventStore {
         prev = row.hash;
         return { row, duplicate: false };
       });
-    });
+    };
+    return this.db.inTransaction ? run() : this.db.transaction(run);
   }
 
   /** @param {string} id */
@@ -197,12 +199,16 @@ export class EventStore {
    * @param {EventFilter} filter
    * @param {number} maxRows
    * @param {'at'|'seq'} [order]  `seq` (default): ingestion order, complete and stable for a consumer that keeps the last seq; `at`: event time.
+   * @param {{ at: number, seq: number }} [after]  Continue strictly after this row (an export continuation cursor).
    * @returns {IterableIterator<EventRow>}
    */
-  iterate(filter, maxRows, order = 'seq') {
+  iterate(filter, maxRows, order = 'seq', after) {
     const { where, params } = FilterSql.build(filter);
-    const stmt = this.db.prepare(`SELECT ${EventStore.COLUMNS} FROM events ${where} ORDER BY ${order === 'seq' ? 'seq ASC' : 'at ASC, seq ASC'} LIMIT ?`);
-    return /** @type {IterableIterator<EventRow>} */ (stmt.iterate(...params, maxRows));
+    const bySeq = order === 'seq';
+    const sql = after ? `${where ? `${where} AND` : 'WHERE'} ${bySeq ? 'seq > ?' : '(at > ? OR (at = ? AND seq > ?))'}` : where;
+    const bounds = after ? (bySeq ? [after.seq] : [after.at, after.at, after.seq]) : [];
+    const stmt = this.db.prepare(`SELECT ${EventStore.COLUMNS} FROM events ${sql} ORDER BY ${bySeq ? 'seq ASC' : 'at ASC, seq ASC'} LIMIT ?`);
+    return /** @type {IterableIterator<EventRow>} */ (stmt.iterate(...params, ...bounds, maxRows));
   }
 
   /**
@@ -216,16 +222,20 @@ export class EventStore {
   }
 
   /**
-   * Delete every event received before `cutoff`, keeping the chain verifiable: only a prefix
-   * of the sequence is removed and the hash of the last removed row is kept as a checkpoint.
-   * @param {number} cutoff  Epoch ms.
+   * Retention: delete the longest prefix of the chain in which every row has outlived its retention
+   * (the global cutoff, or its source's own one) and no row is under a legal hold, keeping the hash of
+   * the last removed row as a checkpoint so the remaining chain still verifies. Only a prefix is ever
+   * removed, never rows in the middle: a row that must stay (held, or of a source retained longer)
+   * also keeps every row after it, which `retentionStats().expiredKept` reports.
+   * @param {import('../retention.js').RetentionPolicy} policy
+   * @param {import('../types.js').HoldRange[]} holds
    * @param {number} [now]
    * @returns {{ deleted: number, checkpointSeq: number|null }}
    */
-  purge(cutoff, now = Date.now()) {
+  purge(policy, holds, now = Date.now()) {
     return this.db.transaction(() => {
-      const firstKept = /** @type {{ seq: number|null }} */ (this.stmt.firstKeptSeq.get(cutoff)).seq;
-      const lastSeq = firstKept === null ? this.maxSeq() : Number(firstKept) - 1;
+      const firstKept = this.#firstKeptSeq(policy, holds, now);
+      const lastSeq = firstKept === null ? this.maxSeq() : firstKept - 1;
       if (lastSeq === null || lastSeq < 1) return { deleted: 0, checkpointSeq: null };
       const last = this.bySeq(lastSeq);
       if (!last) return { deleted: 0, checkpointSeq: null };
@@ -234,6 +244,58 @@ export class EventStore {
       this.stmt.insertCheckpoint.run(lastSeq, last.hash, now);
       return { deleted, checkpointSeq: lastSeq };
     });
+  }
+
+  /**
+   * Smallest seq that retention must keep, or null when nothing must stay.
+   * @param {import('../retention.js').RetentionPolicy} policy
+   * @param {import('../types.js').HoldRange[]} holds
+   * @param {number} now
+   */
+  #firstKeptSeq(policy, holds, now) {
+    const { global, sources } = policy.cutoffs(now);
+    const others = sources.length ? ` AND source NOT IN (${sources.map(() => '?').join(', ')})` : '';
+    /** @type {(number|null)[]} */
+    const seqs = [this.#minSeq(`received_at >= ?${others}`, [global, ...sources.map((s) => s.source)])];
+    for (const s of sources) seqs.push(this.#minSeq('source = ? AND received_at >= ?', [s.source, s.cutoff]));
+    for (const h of holds) seqs.push(h.source === null ? this.#minSeq('at >= ? AND at < ?', [h.from_at, h.to_at]) : this.#minSeq('source = ? AND at >= ? AND at < ?', [h.source, h.from_at, h.to_at]));
+    const kept = seqs.filter((n) => n !== null);
+    return kept.length ? Math.min(...kept) : null;
+  }
+
+  /** @param {string} where @param {(string|number)[]} params @returns {number|null} */
+  #minSeq(where, params) {
+    const r = /** @type {{ seq: number|null }} */ (this.#cached(`SELECT MIN(seq) AS seq FROM events WHERE ${where}`).get(...params));
+    return r.seq === null ? null : Number(r.seq);
+  }
+
+  /** @param {string} where @param {(string|number)[]} params */
+  #countWhere(where, params) {
+    return Number(/** @type {{ n: number }} */ (this.#cached(`SELECT COUNT(*) AS n FROM events WHERE ${where}`).get(...params)).n);
+  }
+
+  /**
+   * What retention is keeping beyond the global window, for `/v1/stats`: `held` rows inside any
+   * legal hold, `retainedLonger` rows past `RETENTION_DAYS` kept because their source's own retention
+   * is longer, and `expiredKept` rows past their own retention still stored (held, or behind a row
+   * that must stay, since retention only removes a prefix of the chain).
+   * @param {import('../retention.js').RetentionPolicy} policy
+   * @param {import('../types.js').HoldRange[]} holds
+   * @param {number} now
+   */
+  retentionStats(policy, holds, now) {
+    const { global, sources } = policy.cutoffs(now);
+    const held = holds.length === 0 ? 0 : this.#countWhere(holds.map((h) => (h.source === null ? '(at >= ? AND at < ?)' : '(source = ? AND at >= ? AND at < ?)')).join(' OR '),
+      holds.flatMap((h) => (h.source === null ? [h.from_at, h.to_at] : [h.source, h.from_at, h.to_at])));
+    let retainedLonger = 0;
+    let expiredKept = 0;
+    for (const s of sources) {
+      if (s.cutoff < global) retainedLonger += this.#countWhere('source = ? AND received_at >= ? AND received_at < ?', [s.source, s.cutoff, global]);
+      expiredKept += this.#countWhere('source = ? AND received_at < ?', [s.source, s.cutoff]);
+    }
+    const others = sources.length ? ` AND source NOT IN (${sources.map(() => '?').join(', ')})` : '';
+    expiredKept += this.#countWhere(`received_at < ?${others}`, [global, ...sources.map((s) => s.source)]);
+    return { held, retainedLonger, expiredKept };
   }
 
   /** Numbers for /metrics. */
@@ -263,11 +325,14 @@ export class EventStore {
   }
 
   /**
+   * Insert an anchor. An anchor already stored for that seq (a restored database whose head reached a
+   * seq it had anchored before) is not overwritten: `{ conflict }` returns the stored one instead.
    * @param {{ seq: number, hash: string, at: number, keyId: string, signature: string }} a
-   * @returns {import('../types.js').AnchorRow}
+   * @returns {import('../types.js').AnchorRow|{ conflict: import('../types.js').AnchorRow }}
    */
   recordAnchor(a) {
-    this.stmt.insertAnchor.run(a.seq, a.hash, a.at, a.keyId, a.signature);
+    const changes = Number(this.stmt.insertAnchor.run(a.seq, a.hash, a.at, a.keyId, a.signature).changes);
+    if (changes === 0) return { conflict: /** @type {import('../types.js').AnchorRow} */ (this.stmt.anchorAt.get(a.seq)) };
     return { seq: a.seq, hash: a.hash, at: a.at, key_id: a.keyId, signature: a.signature };
   }
 

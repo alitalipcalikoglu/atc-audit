@@ -1,20 +1,18 @@
 /**
- * Periodic retention job: removes events received longer ago than the retention window,
- * leaving a chain checkpoint. Runs once at start and then hourly.
+ * Periodic retention job: removes events that outlived their retention (global or per source) and
+ * are under no legal hold, leaving a chain checkpoint. Runs once at start and then hourly.
  */
 export class Maintenance {
   static INTERVAL_MS = 3_600_000;
 
   /**
    * @param {object} deps
-   * @param {import('./store/event-store.js').EventStore} deps.events
+   * @param {{ purge: (now: number) => { deleted: number, checkpointSeq: number|null } }} deps.service  The audit service (retention policy and holds).
    * @param {import('./types.js').Logger} deps.log
-   * @param {{ retentionDays: number }} deps.options
    */
-  constructor({ events, log, options }) {
-    this.events = events;
+  constructor({ service, log }) {
+    this.service = service;
     this.log = log;
-    this.options = options;
     /** @type {NodeJS.Timeout|null} */
     this.timer = null;
   }
@@ -34,7 +32,7 @@ export class Maintenance {
   /** @param {number} [now] */
   run(now = Date.now()) {
     try {
-      const result = this.events.purge(now - this.options.retentionDays * 86_400_000, now);
+      const result = this.service.purge(now);
       if (result.deleted) this.log.info(result, 'retention purge removed events');
       return result;
     } catch (err) {

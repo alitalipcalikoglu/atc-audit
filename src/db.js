@@ -57,5 +57,30 @@ export class Database extends CoreDatabase {
     );
     CREATE INDEX anchors_at ON anchors (at DESC);
     `,
+    `
+    -- Legal holds: event-time ranges (optionally of one source) that retention never deletes. Because a
+    -- purge only ever removes a prefix of the chain, a hold keeps its first matching row and everything
+    -- after it; see EventStore.purge.
+    CREATE TABLE holds (
+      id          TEXT PRIMARY KEY,
+      source      TEXT,
+      from_at     INTEGER NOT NULL,
+      to_at       INTEGER NOT NULL CHECK (to_at > from_at),
+      reason      TEXT NOT NULL,
+      created_by  TEXT NOT NULL,
+      created_at  INTEGER NOT NULL
+    );
+
+    -- Per-source retention (RETENTION_DAYS_BY_SOURCE) looks up the first kept row of one source by receipt time.
+    CREATE INDEX events_source_received ON events (source, received_at);
+
+    -- Where the scheduled chain self-check stopped: the last verified seq and its hash. One row.
+    CREATE TABLE chain_check (
+      id         INTEGER PRIMARY KEY CHECK (id = 1),
+      seq        INTEGER NOT NULL,
+      hash       TEXT NOT NULL,
+      checked_at INTEGER NOT NULL
+    );
+    `,
   ];
 }

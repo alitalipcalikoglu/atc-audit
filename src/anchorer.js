@@ -10,12 +10,17 @@ export class Anchorer {
    * @param {import('./anchor-webhook.js').AnchorWebhook|null} deps.webhook Optional external push
    *   — best-effort, fire-and-forget; failure here never blocks or invalidates the anchor, which is
    *   already durably recorded locally before the push is even attempted.
+   * @param {import('./anchor-export.js').AnchorExport|null} [deps.exporter] Optional `ANCHOR_EXPORT_DIR`
+   *   writer; the latest anchor is (re)exported every tick when its file is missing.
    * @param {import('./types.js').Logger} deps.log
    * @param {{ intervalMs: number }} deps.options
    */
-  constructor({ service, webhook, log, options }) {
+  constructor({ service, webhook, exporter = null, log, options }) {
     this.service = service;
     this.webhook = webhook;
+    this.exporter = exporter;
+    /** Anchor files that could not be written since start. */
+    this.exportFailures = 0;
     this.log = log;
     this.options = options;
     /** @type {NodeJS.Timeout|null} */
@@ -38,6 +43,7 @@ export class Anchorer {
   run(now = Date.now()) {
     try {
       const anchor = this.service.anchor(now);
+      this.#export(anchor ?? this.service.events.latestAnchor());
       if (!anchor) return null;
       this.log.info({ seq: anchor.seq }, 'chain anchor written');
       this.webhook?.post(anchor).catch((err) => {
@@ -47,6 +53,17 @@ export class Anchorer {
     } catch (err) {
       this.log.error({ err }, 'anchoring failed');
       return null;
+    }
+  }
+
+  /** @param {import('./types.js').AnchorRow|null} anchor */
+  #export(anchor) {
+    if (!this.exporter || !anchor) return;
+    try {
+      if (this.exporter.write(anchor)) this.log.info({ seq: anchor.seq }, 'chain anchor exported');
+    } catch (err) {
+      this.exportFailures++;
+      this.log.error({ err, seq: anchor.seq }, 'anchor export to ANCHOR_EXPORT_DIR failed; the anchor is still recorded locally');
     }
   }
 }

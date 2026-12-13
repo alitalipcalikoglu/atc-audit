@@ -46,7 +46,7 @@ wcurl -X POST $AUDIT/v1/events -d '{
 | `userAgent` | Up to 512 chars, truncate on your side. |
 | `requestId` | Your request or trace id; lets you join audit events with application logs. |
 | `meta` | Any JSON object, stored as canonical JSON, at most `META_MAX_BYTES` (8 KiB) after redaction. |
-| `at` | ISO 8601. When the action happened. Omit to use the time of receipt. Up to `CLOCK_SKEW_SEC` in the future and up to `MAX_BACKDATE_SEC` (a day; 0 lifts it) in the past is tolerated; further is rejected with `TIMESTAMP_INVALID`, so a writer cannot date an event out of the recent views. |
+| `at` | ISO 8601. When the action happened. Omit to use the time of receipt. Up to `CLOCK_SKEW_SEC` in the future and up to `AT_SKEW_PAST_MS` (seven days; 0 lifts it) in the past is tolerated; further is rejected with `TIMESTAMP_INVALID`, so a writer cannot date an event out of the recent views. |
 | `id` | Optional client id (8-128 characters) for idempotency, see [batches and idempotency](batch-and-idempotency.md). |
 
 ## What the service adds
@@ -77,3 +77,7 @@ Configure the list with `REDACT_KEYS`. This is a safety net; do not send secrets
 | 400 | `TIMESTAMP_INVALID` | `at` unparsable or too far in the future. |
 | 413 | `META_TOO_LARGE` | `meta` exceeds `META_MAX_BYTES` after canonicalisation. |
 | 403 | `FORBIDDEN` | The key is read-only. |
+
+## Deeply nested meta
+
+While redaction is on, `meta` nested deeper than 16 levels is refused with `400 INVALID_EVENT` ("nesting deeper than 16 levels") instead of being stored with its lower levels cut off; with `REDACT_KEYS=-` the bound is 64 levels. Flatten deep structures before sending them.

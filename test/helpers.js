@@ -4,6 +4,7 @@ import { readServiceVersion } from '@atc-web/atc-service-core/fastify';
 import { AnchorSigner } from '../src/crypto/anchor-signer.js';
 import { Config } from '../src/config.js';
 import { Database } from '../src/db.js';
+import { RetentionPolicy } from '../src/retention.js';
 
 export const RW_KEY = 'k'.repeat(40);
 export const READ_KEY = 'r'.repeat(40);
@@ -75,17 +76,30 @@ export async function buildApp(overrides, anchorSigner = null, extra = {}) {
   const { AuditApi } = await import('../src/http/audit-api.js');
   const { Redactor } = await import('../src/redactor.js');
   const { EventStore } = await import('../src/store/event-store.js');
+  const { HoldStore } = await import('../src/store/hold-store.js');
   const config = testConfig(overrides);
   const db = memoryDb();
   const events = new EventStore(db);
+  const holds = new HoldStore(db);
   const service = new AuditService({
     events, redactor: new Redactor(config.redactKeys),
-    options: { maxBatch: config.maxBatch, metaMaxBytes: config.metaMaxBytes, clockSkewMs: config.clockSkewSec * 1000, maxBackdateMs: config.maxBackdateSec * 1000, verifyMaxRows: config.verifyMaxRows },
-    anchorSigner, ...extra,
+    options: { maxBatch: config.maxBatch, metaMaxBytes: config.metaMaxBytes, clockSkewMs: config.clockSkewSec * 1000, maxBackdateMs: config.atSkewPastMs, verifyMaxRows: config.verifyMaxRows },
+    anchorSigner, holds, retention: new RetentionPolicy(config.retentionDays, config.retentionDaysBySource), maxHolds: Config.MAX_HOLDS, ...extra,
   });
-  const app = await new AuditApi({ config, service, events, db, anchorSigner, version: readServiceVersion(import.meta.url) }).build();
+  const health = { chainCheck: null, anchorer: null, ...(/** @type {any} */ (extra).health ?? {}) };
+  const app = await new AuditApi({ config, service, events, db, anchorSigner, version: readServiceVersion(import.meta.url), health }).build();
   await app.ready();
-  return { app, db, events, service, config };
+  return { app, db, events, holds, service, config, health };
+}
+
+/**
+ * Purge everything received before `cutoff` under a global policy only (the pre-hold behaviour).
+ * @param {import('../src/store/event-store.js').EventStore} store
+ * @param {number} cutoff
+ * @param {number} [now]
+ */
+export function purgeBefore(store, cutoff, now = Date.now()) {
+  return store.purge(new RetentionPolicy((now - cutoff) / RetentionPolicy.DAY_MS), [], now);
 }
 
 /** @param {string} key */

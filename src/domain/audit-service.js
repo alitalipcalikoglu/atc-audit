@@ -20,8 +20,11 @@ import { AuditError } from './errors.js';
  * @property {number} verifyMaxRows
  */
 
-/** Use-cases: ingest with normalisation and redaction, query, chain verification, stats. */
+/** Use-cases: ingest with normalisation and redaction, query, chain verification, anchors, legal holds, retention, stats. */
 export class AuditService {
+  /** Source of the events this service records about its own operator actions (legal holds); `Config` refuses a caller key with this id. */
+  static SELF_SOURCE = 'atc-audit';
+
   /**
    * @param {object} deps
    * @param {EventStore} deps.events
@@ -32,9 +35,19 @@ export class AuditService {
    *   without it, verification is exactly the Stage-2 hash-chain check, unchanged.
    * @param {import('../denied-spike.js').DeniedSpike|null} [deps.spike]
    * @param {{ publish: (type: string, data?: unknown) => boolean }} [deps.publisher]
+   * @param {import('../store/hold-store.js').HoldStore|null} [deps.holds]  Legal holds; without it the hold use-cases are unavailable.
+   * @param {import('../retention.js').RetentionPolicy|null} [deps.retention]  For the retention block of {@link stats}.
+   * @param {number} [deps.maxHolds]
    */
-  constructor({ events, redactor, options, anchorSigner = null, spike = null, publisher }) {
+  constructor({ events, redactor, options, anchorSigner = null, spike = null, publisher, holds = null, retention = null, maxHolds = 100 }) {
     this.events = events;
+    this.holds = holds;
+    this.retention = retention;
+    this.maxHolds = maxHolds;
+    /** Times the anchorer found the chain head already anchored by a row it had not written in this process (a restart or a restored database). */
+    this.alreadyAnchored = 0;
+    /** @type {number|null} Head seq this process last saw anchored. */
+    this.lastAnchoredSeq = null;
     this.redactor = redactor;
     this.options = options;
     this.anchorSigner = anchorSigner;
@@ -74,7 +87,7 @@ export class AuditService {
       if (Number.isNaN(at)) throw new AuditError('TIMESTAMP_INVALID', `events[${index}].at is not a valid ISO 8601 timestamp`, { index });
       if (at > now + this.options.clockSkewMs) throw new AuditError('TIMESTAMP_INVALID', `events[${index}].at is more than ${this.options.clockSkewMs / 1000}s in the future`, { index });
       // Bounded below as well: a writer must not be able to date an event into the past so that recent views and exports never show it.
-      if (this.options.maxBackdateMs > 0 && at < now - this.options.maxBackdateMs) throw new AuditError('TIMESTAMP_INVALID', `events[${index}].at is more than ${this.options.maxBackdateMs / 1000}s in the past (MAX_BACKDATE_SEC)`, { index });
+      if (this.options.maxBackdateMs > 0 && at < now - this.options.maxBackdateMs) throw new AuditError('TIMESTAMP_INVALID', `events[${index}].at is more than ${this.options.maxBackdateMs / 1000}s in the past (AT_SKEW_PAST_MS)`, { index });
     }
     if (e.ip !== undefined && !isIP(e.ip)) throw new AuditError('INVALID_EVENT', `events[${index}].ip is not an IP address`, { index });
     /** @type {string|null} */
@@ -121,9 +134,9 @@ export class AuditService {
   /**
    * Newest first. Returns one extra row's worth of knowledge as `nextCursor`.
    * @param {EventFilter} filter
-   * @param {{ limit: number, cursor?: string, order?: 'at'|'seq' }} page  `order`: `at` (default, event time) or `seq` (ingestion order).
+   * @param {{ limit: number, cursor?: string, order?: 'at'|'seq' }} page  `order`: `seq` (default, ingestion order, which a writer cannot influence) or `at` (event time).
    */
-  list(filter, { limit, cursor, order = 'at' }) {
+  list(filter, { limit, cursor, order = 'seq' }) {
     const before = cursor ? Cursor.decode(cursor) : undefined;
     const rows = this.events.list(filter, { limit: limit + 1, before, order });
     const items = rows.slice(0, limit);
@@ -203,11 +216,109 @@ export class AuditService {
     const last = this.events.latestAnchor();
     if (last && last.seq > head.seq) throw new Error(`chain head is seq ${head.seq} but anchor seq ${last.seq} exists: events were removed from the end`);
     if (last && last.seq === head.seq) {
-      if (last.hash === head.hash) return null;
-      throw new Error(`anchor seq ${last.seq} does not match the chain head hash: the chain was rewritten after it was anchored`);
+      if (last.hash !== head.hash) throw new Error(`anchor seq ${last.seq} does not match the chain head hash: the chain was rewritten after it was anchored`);
+      this.#noteAnchored(head.seq);
+      return null;
     }
     const signature = this.anchorSigner.sign({ seq: head.seq, hash: head.hash, at: now });
-    return this.events.recordAnchor({ seq: head.seq, hash: head.hash, at: now, keyId: this.anchorSigner.keyId, signature });
+    const stored = this.events.recordAnchor({ seq: head.seq, hash: head.hash, at: now, keyId: this.anchorSigner.keyId, signature });
+    if ('conflict' in stored) {
+      // An anchor for this seq already exists (written before a restart or a restore): it is the anchor, unless it attests to another hash.
+      if (stored.conflict.hash !== head.hash) throw new Error(`anchor seq ${head.seq} does not match the chain head hash: the chain was rewritten after it was anchored`);
+      this.#noteAnchored(head.seq);
+      return null;
+    }
+    this.lastAnchoredSeq = head.seq;
+    return stored;
+  }
+
+  /**
+   * The head is already anchored. Idle ticks see their own anchor again and count nothing; the first
+   * time this process meets an anchor it did not write (after a restart or a restore) is counted.
+   * @param {number} seq
+   */
+  #noteAnchored(seq) {
+    if (this.lastAnchoredSeq !== seq) this.alreadyAnchored++;
+    this.lastAnchoredSeq = seq;
+  }
+
+  /**
+   * Place a legal hold: retention never deletes events whose `at` falls in `[from, to)` (of `source`,
+   * or of every source). Recorded in the chain itself as `atc-audit.hold.create`; the free-text
+   * reason stays in the hold, not in the event.
+   * @param {{ source?: string, from: string, to: string, reason: string }} input
+   * @param {string} keyId
+   * @param {number} [now]
+   */
+  createHold(input, keyId, now = Date.now()) {
+    const holds = this.#holds();
+    const from = Date.parse(input.from);
+    const to = Date.parse(input.to);
+    if (!(to > from)) throw new AuditError('INVALID_HOLD', '`to` must be after `from`');
+    if (holds.count() >= this.maxHolds) throw new AuditError('QUOTA_EXCEEDED', `at most ${this.maxHolds} legal holds`, { max: this.maxHolds });
+    /** @type {import('../types.js').HoldRow} */
+    const row = { id: Ids.create('hld', now), source: input.source ?? null, from_at: from, to_at: to, reason: input.reason, created_by: keyId, created_at: now };
+    this.events.db.transaction(() => {
+      holds.insert(row);
+      this.#selfEvent('atc-audit.hold.create', keyId, row, now);
+    });
+    return row;
+  }
+
+  /**
+   * @param {{ limit: number, cursor?: string }} page
+   */
+  listHolds({ limit, cursor }) {
+    const holds = this.#holds();
+    let beforeRid;
+    if (cursor) {
+      const m = /^h(\d{1,16})$/.exec(Buffer.from(cursor, 'base64url').toString());
+      if (!m) throw new AuditError('INVALID_CURSOR', 'cursor is not valid');
+      beforeRid = Number(m[1]);
+    }
+    const rows = holds.list({ limit: limit + 1, beforeRid });
+    const items = rows.slice(0, limit);
+    const last = items.at(-1);
+    return { items, nextCursor: rows.length > limit && last ? Buffer.from(`h${last.rid}`).toString('base64url') : null };
+  }
+
+  /**
+   * Release a hold; recorded in the chain as `atc-audit.hold.delete`.
+   * @param {string} id
+   * @param {string} keyId
+   * @param {number} [now]
+   */
+  deleteHold(id, keyId, now = Date.now()) {
+    const holds = this.#holds();
+    const row = holds.byId(id);
+    if (!row) throw new AuditError('HOLD_NOT_FOUND', 'hold not found');
+    this.events.db.transaction(() => {
+      holds.delete(id);
+      this.#selfEvent('atc-audit.hold.delete', keyId, row, now);
+    });
+    return row;
+  }
+
+  #holds() {
+    if (!this.holds) throw new Error('AuditService: no hold store configured');
+    return this.holds;
+  }
+
+  /**
+   * An event this service records about its own operator actions, source `atc-audit`. Meta carries
+   * the hold's range only: never the free-text reason.
+   * @param {string} action
+   * @param {string} keyId
+   * @param {import('../types.js').HoldRow} hold
+   * @param {number} now
+   */
+  #selfEvent(action, keyId, hold, now) {
+    const meta = Canonical.stringify({ holdSource: hold.source, from: new Date(hold.from_at).toISOString(), to: new Date(hold.to_at).toISOString() });
+    this.events.append([{
+      id: Ids.create('evt', now), clientId: null, source: AuditService.SELF_SOURCE, action, outcome: 'success',
+      actor: { type: 'key', id: keyId }, target: { type: 'hold', id: hold.id },
+      ip: null, userAgent: null, requestId: null, meta, at: now, receivedAt: now,
+    }]);
   }
 
   /**
@@ -216,7 +327,22 @@ export class AuditService {
    */
   stats(hours, now = Date.now()) {
     const since = now - hours * 3_600_000;
-    return { windowHours: hours, since, total: this.events.count({ from: since }), ...this.events.stats(since) };
+    const out = { windowHours: hours, since, total: this.events.count({ from: since }), ...this.events.stats(since) };
+    if (!this.retention) return out;
+    const holds = this.holds?.all() ?? [];
+    return {
+      ...out,
+      retention: { days: this.retention.days, bySource: this.retention.bySource, holds: holds.length, ...this.events.retentionStats(this.retention, holds, now) },
+    };
+  }
+
+  /**
+   * Retention run: delete what every rule lets go of (see `EventStore.purge`).
+   * @param {number} [now]
+   */
+  purge(now = Date.now()) {
+    if (!this.retention) throw new Error('AuditService: no retention policy configured');
+    return this.events.purge(this.retention, this.holds?.all() ?? [], now);
   }
 }
 

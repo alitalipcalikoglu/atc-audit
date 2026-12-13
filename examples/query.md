@@ -1,6 +1,6 @@
 # Querying events
 
-`GET /v1/events` returns newest first (by `at`, then `seq`), 50 per page by default, at most 200.
+`GET /v1/events` returns newest first by `seq` (ingestion order; `order=at` sorts by event time, then `seq`), 50 per page by default, at most 200.
 
 ```bash
 rcurl "$AUDIT/v1/events?limit=2"
@@ -35,7 +35,7 @@ All filters combine with AND.
 | `requestId` | Join with your logs |
 | `from`, `to` | ISO 8601 on `at`; `from` inclusive, `to` exclusive |
 | `receivedFrom`, `receivedTo` | Same, on `receivedAt` (the server clock): what arrived in a window, whatever `at` the writer sent |
-| `order` | `at` (default, newest event time first) or `seq` (newest ingested first; a backdated event cannot hide here) |
+| `order` | `seq` (default, newest ingested first; a backdated event cannot hide here) or `at` (newest event time first) |
 
 Everything a user did today:
 

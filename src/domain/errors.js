@@ -12,6 +12,9 @@ export class AuditError extends Error {
     INVALID_CURSOR: 400,
     RANGE_TOO_LARGE: 400,
     FORBIDDEN: 403,
+    INVALID_HOLD: 400,
+    HOLD_NOT_FOUND: 404,
+    QUOTA_EXCEEDED: 429,
   };
 
   /**

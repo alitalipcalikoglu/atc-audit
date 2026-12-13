@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { Canonical, HashChain } from '../src/chain.js';
 import { Redactor } from '../src/redactor.js';
 import { EventStore } from '../src/store/event-store.js';
-import { memoryDb, record } from './helpers.js';
+import { memoryDb, purgeBefore, record } from './helpers.js';
 
 test('Canonical: key order independent, undefined dropped, nested', () => {
   assert.equal(Canonical.stringify({ b: 1, a: [3, { d: null, c: 'x' }], z: undefined }), '{"a":[3,{"c":"x","d":null}],"b":1}');
@@ -103,15 +103,15 @@ test('EventStore: purge keeps a verifiable chain via checkpoint', () => {
   const store = new EventStore(memoryDb());
   const t0 = 1_700_000_000_000;
   const rows = store.append([record({ receivedAt: t0 }), record({ receivedAt: t0 + 1 }), record({ receivedAt: t0 + 100 }), record({ receivedAt: t0 + 101 })]);
-  assert.deepEqual(store.purge(t0 + 50, t0 + 200), { deleted: 2, checkpointSeq: 2 });
+  assert.deepEqual(purgeBefore(store, t0 + 50, t0 + 200), { deleted: 2, checkpointSeq: 2 });
   assert.equal(store.minSeq(), 3);
   assert.equal(store.trustedPrevHash(3), rows[1].row.hash);
   assert.equal(store.trustedPrevHash(4), rows[2].row.hash);
   const v = HashChain.verify(store.range(3, 4, 10), /** @type {string} */ (store.trustedPrevHash(3)));
   assert.deepEqual(v, { checked: 2, firstBroken: null, lastSeq: 4, lastHash: rows[3].row.hash });
-  assert.deepEqual(store.purge(t0 + 50, t0 + 200), { deleted: 0, checkpointSeq: null });
+  assert.deepEqual(purgeBefore(store, t0 + 50, t0 + 200), { deleted: 0, checkpointSeq: null });
   // Everything purged: head falls back to the checkpoint and new events continue the chain.
-  assert.deepEqual(store.purge(t0 + 1_000, t0 + 2_000), { deleted: 2, checkpointSeq: 4 });
+  assert.deepEqual(purgeBefore(store, t0 + 1_000, t0 + 2_000), { deleted: 2, checkpointSeq: 4 });
   assert.deepEqual(store.head(), { seq: 4, hash: rows[3].row.hash });
   const next = store.append([record()]);
   assert.equal(next[0].row.prev_hash, rows[3].row.hash);

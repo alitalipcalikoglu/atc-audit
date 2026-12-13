@@ -38,13 +38,14 @@ npm run typecheck
 
 - **An event** is `action` (`atc-auth.login`, `order.create`), `outcome` (`success`/`failure`/`denied`), `actor` and `target` (`{ type, id, name? }`), `ip`, `userAgent`, `requestId`, free-form `meta`, and `at`. The service adds `source`, `seq`, `receivedAt`, `prevHash`, `hash`.
 - **Source is the key.** Callers authenticate with `Authorization: Bearer <secret>` from `AUDIT_API_KEYS`; the key's id is recorded as `source`. A caller cannot write events under another service's name.
-- **Roles.** Keys are `write` (producers), `read` (dashboards, exporters) or `readwrite`.
+- **Roles.** Keys are `write` (producers), `read` (dashboards, exporters), `readwrite`, or `admin` (everything, plus placing and releasing legal holds).
 - **Hash chain.** `hash = SHA-256(prevHash + "\n" + canonical JSON of the event)`. Editing, removing or reordering a stored event breaks every later hash; `GET /v1/chain/verify` recomputes and reports the first broken position.
 - **Signed anchors (optional; on in the stack's setup, which generates `keys/anchor-private.pem`).** With `ANCHOR_PRIVATE_KEY_PATH` set, a periodic job signs the current chain head (Ed25519) and records it in `anchors`; `verify()` checks any anchor in range against both the recomputed hash and its signature. See "Chain anchors" below.
 - **Ids and lists.** Stored events are `evt_<time><random>` (the platform's one id format) and carry `seq` in the hash chain; lists answer `{ items, nextCursor }`.
 - **Idempotent writes.** An optional client `id` (8-128 characters; core's AuditClient sends `aud_<time><random>`) makes retries safe: the same `id` from the same source returns the stored event instead of a duplicate.
 - **Redaction.** Values under keys like `password`, `token`, `authorization`, `cardNumber` are replaced with `[REDACTED]` inside `meta` before hashing and storage (`REDACT_KEYS`).
-- **Retention without gaps.** `RETENTION_DAYS` purges only a prefix of the sequence and keeps a checkpoint hash, so the remaining chain still verifies.
+- **Retention without gaps.** `RETENTION_DAYS` (and per source `RETENTION_DAYS_BY_SOURCE`) purges only a prefix of the sequence and keeps a checkpoint hash, so the remaining chain still verifies. Legal holds (`/v1/holds`) mark event-time ranges retention never deletes.
+- **Self-check.** Every `CHAIN_CHECK_HOURS` the service verifies what was appended since the last check; a failure makes `/ready` report `degraded` and can post a signed alert.
 
 ## Boundaries
 
@@ -60,21 +61,24 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 
 | Method | Path | Role | Purpose |
 |---|---|---|---|
-| GET | `/health`, `/ready`, `/v1/info` | none | Liveness; readiness (database answers, cached 10 s); service identity (version, API version, capabilities, schema version, service-core version). |
+| GET | `/health`, `/ready`, `/v1/info` | none | Liveness; readiness (database answers, cached 10 s; `status: degraded` with `chain: { ok: false, at, seq }` after a failed chain self-check); service identity (version, API version, capabilities, schema version, service-core version). |
 | POST | `/v1/events` | write | Record one event. `201`, or `200` with `duplicate: true`. |
 | POST | `/v1/events/batch` | write | `{ events: [...] }`, up to `MAX_BATCH`, one transaction. |
-| GET | `/v1/events` | read | Newest first; filters `source`, `action`, `actionPrefix`, `outcome`, `actorType`, `actorId`, `targetType`, `targetId`, `ip`, `requestId`, `from`, `to`, `receivedFrom`, `receivedTo`; `order=at` (default) or `order=seq` (ingestion order, which a writer cannot influence); `limit` ≤ 200, `cursor`. |
+| GET | `/v1/events` | read | Newest first; filters `source`, `action`, `actionPrefix`, `outcome`, `actorType`, `actorId`, `targetType`, `targetId`, `ip`, `requestId`, `from`, `to`, `receivedFrom`, `receivedTo`; `order=seq` (default: ingestion order, which a writer cannot influence) or `order=at` (event time); `limit` ≤ 200, `cursor`. |
 | GET | `/v1/events/:id` | read | One event. |
-| GET | `/v1/events/export` | read | Same filters, oldest first by `seq` (`order=at` for event time), streamed as `format=ndjson` (default) or `csv`, capped by `EXPORT_MAX_ROWS`. |
+| GET | `/v1/events/export` | read | Same filters, oldest first by `seq` (`order=at` for event time), streamed as `format=ndjson` (default) or `csv`, capped by `EXPORT_MAX_ROWS`; the `X-Next-Cursor` trailer continues it with `cursor` (see "Export continuation"). |
 | GET | `/v1/chain/head` | read | `{ seq, hash }` of the newest event. |
 | GET | `/v1/chain/verify` | read | Recompute the chain over `fromSeq..toSeq` (default all, ≤ `VERIFY_MAX_ROWS`); also checks any anchor in range, if anchors are configured. |
 | GET | `/v1/chain/anchors` | read | Anchors, newest first (`limit` ≤ 200, `cursor`; `{ items, nextCursor }`). |
 | GET | `/v1/chain/anchors/latest` | read | Most recent anchor; `404` if none written yet. |
 | GET | `/.well-known/audit-anchor-key` | none | Current (and previous, during rotation) Ed25519 public key, PEM — verify an anchor with no database and no private key. `404` when anchors are not configured. |
-| GET | `/v1/stats` | read | Window aggregates for `hours` (default 24): outcomes, sources, top actions, actors, failures. |
-| GET | `/metrics` | read | Prometheus text: totals, per source, last hour, oldest age, head seq, database size, uptime. |
+| POST | `/v1/holds` | admin | Legal hold `{ source?, from, to, reason }`: events with `at` in `[from, to)` are never purged. `201`. |
+| GET | `/v1/holds` | read | Holds, newest first (`limit` ≤ 200, `cursor`; `{ items, nextCursor }`). |
+| DELETE | `/v1/holds/:id` | admin | Release a hold; the next retention run may delete what it protected. |
+| GET | `/v1/stats` | read | Window aggregates for `hours` (default 24): outcomes, sources, top actions, actors, failures; plus `retention` (`held`, `retainedLonger`, `expiredKept`, whole store). |
+| GET | `/metrics` | read | Prometheus text: totals, per source, last hour, oldest age, head seq, database size, chain self-check failures, anchor export failures, already-anchored heads, uptime. |
 
-Error codes: `VALIDATION_FAILED`, `INVALID_EVENT`, `TIMESTAMP_INVALID`, `INVALID_CURSOR`, `RANGE_TOO_LARGE` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `EVENT_NOT_FOUND`, `NOT_FOUND` (404); `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `META_TOO_LARGE`, `BATCH_TOO_LARGE` (413); `RATE_LIMITED` (429). Full contract: [openapi.yaml](openapi.yaml).
+Error codes: `VALIDATION_FAILED`, `INVALID_EVENT`, `TIMESTAMP_INVALID`, `INVALID_CURSOR`, `RANGE_TOO_LARGE`, `INVALID_HOLD` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `EVENT_NOT_FOUND`, `HOLD_NOT_FOUND`, `NOT_FOUND` (404); `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `META_TOO_LARGE`, `BATCH_TOO_LARGE` (413); `QUOTA_EXCEEDED`, `RATE_LIMITED` (429). Full contract: [openapi.yaml](openapi.yaml).
 
 ### Recording from a service
 
@@ -103,15 +107,26 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md).
 
 All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `AUDIT_API_KEYS` (`id:secret[:role]`, comma separated, secrets ≥ 32 chars; the platform roles `read`, `write`, `readwrite` (default), `admin`, which does everything `readwrite` does; a key without the role gets `403 FORBIDDEN` before the body is validated). `ANCHOR_WEBHOOK_URL` and `WEBHOOK_OUT_URL` must be `https`; `ALLOW_INSECURE_URLS=true` allows `http` for a local install.
 
-Shutdown budget: the force-exit budget is 10 000 (request drain) + `ANCHOR_WEBHOOK_TIMEOUT_MS` + `WEBHOOK_OUT_TIMEOUT_MS` (5 000 when events are off) + 5 000 = 25 000 ms by default; PM2's `kill_timeout` (30 000) must stay above it when you raise either timeout. This service is the audit sink and forwards nothing, so it has no `AUDIT_DRAIN_MS`. See [docs/READINESS.md](docs/READINESS.md).
+| Variable | Default | Meaning |
+|---|---|---|
+| `AT_SKEW_PAST_MS` | `604800000` (7 days) | How far before receipt a client `at` may lie; older is `400 TIMESTAMP_INVALID`. `0` = unlimited. The older `MAX_BACKDATE_SEC` is still read when this is unset; setting both is refused. |
+| `RETENTION_DAYS_BY_SOURCE` | empty | `source:days,...` overriding `RETENTION_DAYS` per source, e.g. `atc-auth:365,atc-payments:3650`. |
+| `CHAIN_CHECK_HOURS` | `24` | Interval of the chain self-check (also run at start); `0` = off, max 720. |
+| `ALERT_WEBHOOK_URL` | empty | Where a failed self-check posts a signed alert. `https` (http only with `ALLOW_INSECURE_URLS=true`); its host must be in `TARGET_ALLOWED_HOSTS`. |
+| `ALERT_WEBHOOK_SECRET` | empty | HMAC secret (≥ 32 chars) for the alert's `X-Audit-Signature`; required with the URL. |
+| `ALERT_WEBHOOK_TIMEOUT_MS` | `5000` | Alert request timeout, 500-30 000. |
+| `ANCHOR_EXPORT_DIR` | empty | Write each new anchor as a signed JSON file here (needs `ANCHOR_PRIVATE_KEY_PATH`); created at start, startup fails when it is not writable. |
+
+Shutdown budget: the force-exit budget is 10 000 (request drain) + `ANCHOR_WEBHOOK_TIMEOUT_MS` + `ALERT_WEBHOOK_TIMEOUT_MS` (0 without `ALERT_WEBHOOK_URL`) + `WEBHOOK_OUT_TIMEOUT_MS` (5 000 when events are off) + 5 000 = 25 000 ms by default, 30 000 ms with the alert webhook on; PM2's `kill_timeout` (35 000) must stay above it when you raise any of these timeouts. This service is the audit sink and forwards nothing, so it has no `AUDIT_DRAIN_MS`. See [docs/READINESS.md](docs/READINESS.md).
 
 ## Security notes
 
 - API keys compared in constant time; per-key rate limit; read/write separation; bodies capped at `BODY_LIMIT`; unknown fields rejected; `Cache-Control: no-store` on every response.
-- `source` is derived from the key, never from the body. Client timestamps may not be more than `CLOCK_SKEW_SEC` in the future nor more than `MAX_BACKDATE_SEC` (a day) in the past, so a writer cannot date an event out of the recent views; `receivedAt` is always the server clock and `receivedFrom`/`receivedTo` filter on it.
+- `source` is derived from the key, never from the body. Client timestamps may not be more than `CLOCK_SKEW_SEC` in the future nor more than `AT_SKEW_PAST_MS` (seven days) in the past, so a writer cannot date an event out of the recent views; `receivedAt` is always the server clock and `receivedFrom`/`receivedTo` filter on it.
 - Hash chain over all stored fields with canonical JSON; verification detects modification, deletion and reordering. The chain has a single writer (one process per database).
 - CSV export neutralises formula injection; exports and lists run under the read role only.
-- Redaction is a safety net for accidental secrets in `meta`, not a substitute for not sending them.
+- Redaction is a safety net for accidental secrets in `meta`, not a substitute for not sending them. Meta nested deeper than 16 levels is refused with `400 INVALID_EVENT` while redaction is on (64 with it off), never stored half-redacted.
+- Outbound calls (`ANCHOR_WEBHOOK_URL`, `ALERT_WEBHOOK_URL`) go through the SSRF guard: `https`, public addresses unless `TARGET_ALLOW_PRIVATE`, the alert host must be allowlisted.
 - Container runs as the unprivileged `node` user.
 
 ## Chain anchors
@@ -163,6 +178,71 @@ not provide, and does not claim to provide, such a destination; `ANCHOR_WEBHOOK_
 mechanism to reach one you already trust, not a source of trust by itself. There is no built-in
 "external" destination and none is faked here.
 
+## Export continuation
+
+`GET /v1/events/export` streams at most `EXPORT_MAX_ROWS` rows in `seq` order and ends with an HTTP
+trailer, `X-Next-Cursor`, naming the last row it sent. Send it back as `cursor` with the same filters to
+get the next page; a page shorter than `X-Export-Max-Rows` reached the end at the time it ran, and a later
+call with the same cursor picks up what arrived since. Events ingested while a page streams get higher
+`seq`s, so pages never skip or repeat a row (`test/export.test.js`). With `order=at` the cursor continues
+by `(at, seq)`, which can miss a late event dated before the cursor; use the default `order=seq` for
+complete incremental exports. Trailers need HTTP/1.1 chunked responses end to end: a proxy that drops
+them leaves the client with the rows only, and it restarts from the last cursor it received. See
+[examples/export.md](examples/export.md).
+
+## Legal holds and per-source retention
+
+`RETENTION_DAYS` is the default; `RETENTION_DAYS_BY_SOURCE=atc-auth:365,atc-payments:3650` gives single
+sources their own window (longer or shorter). An `admin` key places a legal hold with
+`POST /v1/holds { source?, from, to, reason }`: events whose `at` lies in `[from, to)` (of that source, or of
+every source) are never purged until `DELETE /v1/holds/:id` releases it. At most 100 holds exist at once
+(`429 QUOTA_EXCEEDED`).
+
+Retention still removes only a prefix of the chain, so nothing a hold or a longer window keeps can leave a
+gap: the purge stops at the first event that must stay, and everything after it stays too. `/v1/stats`
+reports the cost under `retention`: `held` (events inside a hold), `retainedLonger` (past
+`RETENTION_DAYS`, kept by a longer source window) and `expiredKept` (past their own retention, still
+stored). Placing and releasing a hold are recorded in the chain itself as `atc-audit.hold.create` /
+`atc-audit.hold.delete` (source `atc-audit`, actor the key id, the range in `meta`; the free-text reason
+stays in the hold). This service is the audit sink, so it records these in its own chain instead of
+forwarding them through an `AuditClient` route config as the other services do. See
+[examples/legal-holds.md](examples/legal-holds.md).
+
+## Chain self-check
+
+Every `CHAIN_CHECK_HOURS` (default 24, and once at start) the service runs `verify()` over the events
+appended since the last passing check, in `VERIFY_MAX_ROWS` chunks, and confirms that the last row it
+verified still has the same hash; the position is stored in the database (`chain_check`), so a restart
+continues where it stopped. `verify()` also fails when the latest anchor is newer than the head (events
+removed from the end, e.g. after restoring an old snapshot). A failure:
+
+- turns `/ready` into `200 { status: 'degraded', chain: { ok: false, at, seq } }` until a later check passes;
+- increments `audit_chain_check_failures_total` (and sets `audit_chain_check_ok 0`);
+- posts one alert per failure episode to `ALERT_WEBHOOK_URL` when set:
+  `{ type: 'audit.chain_check_failed', service, at, seq, reason }` with
+  `X-Audit-Signature: t=<unix seconds>,v2=<hex>`, `v2 = HMAC-SHA256(ALERT_WEBHOOK_SECRET, "<t>.POST\n<path?query>\n<body>")`.
+
+See [examples/chain-self-check.md](examples/chain-self-check.md).
+
+## Anchor export
+
+With `ANCHOR_EXPORT_DIR` set (anchors on), every new anchor is also written as
+`anchor-<seq, 16 digits>.json`: `{ format, service, seq, hash, at, atMs, algorithm, keyId, payload, signature }`,
+where `signature` is the Ed25519 signature made with the key at `ANCHOR_PRIVATE_KEY_PATH` over `payload`
+(canonical `{"at","hash","seq"}`), verifiable with only the public key from
+`/.well-known/audit-anchor-key`. Files are written atomically (temporary file, fsync, rename), never
+rewritten, and the latest anchor's file is rewritten on the next tick if someone removed it. A failed
+write is logged and counted (`audit_anchor_export_failures_total`); the anchor itself is already stored.
+`GET /v1/chain/anchors` lists the same anchors, cursor-paged.
+
+Why an external copy matters: the anchors table lives in the same SQLite file as the events. Whoever can
+rewrite the events can rewrite the anchors with them, and restoring an older snapshot rolls both back
+together, so local anchors alone cannot prove that history was not replaced or cut short. The directory is
+only the hand-off point: have a system you do not operate with the same credentials (a backup job into a
+write-once bucket, another team's collector) pick the files up. Comparing those copies with
+`GET /v1/chain/verify` and `/v1/chain/head` is what reveals a rewound or rewritten chain. See
+[examples/chain-anchors.md](examples/chain-anchors.md).
+
 ## Code layout
 
 Class-based; dependencies are injected through constructors, `src/application.js` is the composition root.
@@ -182,11 +262,16 @@ Class-based; dependencies are injected through constructors, `src/application.js
 | `AnchorSigner` | `src/crypto/anchor-signer.js` | Ed25519 sign/verify for chain anchors, key rotation |
 | `Anchorer` | `src/anchorer.js` | Periodic job: sign and record an anchor over the current head |
 | `AnchorWebhook` | `src/anchor-webhook.js` | Optional best-effort external push of each anchor |
+| `AnchorExport` | `src/anchor-export.js` | Atomic, signed anchor files under `ANCHOR_EXPORT_DIR` |
+| `ChainCheck`, `ChainCheckState` | `src/chain-check.js`, `src/store/chain-check-state.js` | Scheduled incremental chain self-check and its stored position |
+| `AlertWebhook` | `src/alert-webhook.js` | v2-signed self-check alert to `ALERT_WEBHOOK_URL` |
+| `RetentionPolicy` | `src/retention.js` | Global and per-source retention cutoffs |
+| `HoldStore` | `src/store/hold-store.js` | Legal holds |
 | `AnchorKeyGenerator` | `scripts/anchor-keygen.js` | Anchor signing key pair |
 
 ## Out of scope by design
 
-- Alerting and forwarding (webhooks on `denied` events, SIEM push): consume `/v1/events` or `/v1/events/export` from your alerting tool, or schedule exports.
+- Alerting and forwarding beyond the chain self-check alert and `ops.audit.denied_spike` (per-event webhooks, SIEM push): consume `/v1/events` or `/v1/events/export` from your alerting tool, or schedule exports with the continuation cursor.
 - Full-text search inside `meta`: index the identifiers you filter on as `actor`/`target`/`requestId`; run ad-hoc analysis on exports.
 - Multi-writer or clustered storage: one process per SQLite file keeps the chain linear. Run one instance per environment.
 
@@ -196,7 +281,9 @@ This service is the sink, not a producer — see "Model" above for the event sha
 callers record events (`POST /v1/events`, `POST /v1/events/batch`). It does not run an `AuditClient`
 against itself; there is nowhere else to forward to. Every other service in the workspace
 authenticates with a `write`-role key from `AUDIT_API_KEYS` and posts its own write and security
-events here.
+events here. Its own operator writes (legal holds) are appended to its own chain under source
+`atc-audit`: `atc-audit.hold.create`, `atc-audit.hold.delete` (meta: `holdSource`, `from`, `to`; never the
+reason). See [examples/audit-events.md](examples/audit-events.md).
 
 ## Events
 
@@ -215,11 +302,11 @@ Accepts an inbound `X-Request-Id` unconditionally (an internal service, reached 
 services) and logs it via Fastify's default request logging. Also parses an inbound `traceparent`,
 trusted only when `TRUST_PROXY=true` — the caller's trace-id is continued with a fresh span-id for
 this hop, both logged as `traceId`/`spanId` via `@atc-web/atc-service-core`'s `registerRequestContext`.
-The one outbound call this service can make — `ANCHOR_WEBHOOK_URL`, when configured — does not
-carry a trace header either, since it posts a signed anchor record to an external, operator-configured
-target, not a request being proxied (proven by a security-regression test — see
+The outbound calls this service can make — `ANCHOR_WEBHOOK_URL` and `ALERT_WEBHOOK_URL`, when
+configured — do not carry a trace header either, since they post a signed anchor record or a signed alert
+to an external, operator-configured target, not a request being proxied (proven by a security-regression test — see
 [OBSERVABILITY.md](../atc-stack/docs/OBSERVABILITY.md)).
-`/metrics` is entirely database-derived — nothing here resets on restart.
+`/metrics` is database-derived except the `*_total` counters of the chain self-check, anchor export and already-anchored heads, which count since process start.
 
 ## Backup / restore
 

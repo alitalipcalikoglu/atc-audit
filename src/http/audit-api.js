@@ -3,6 +3,7 @@ import { Readable } from 'node:stream';
 import rateLimit from '@fastify/rate-limit';
 import Fastify from 'fastify';
 import { createErrorHandler, registerInfo, registerOpenApi, registerProbes, registerRequestContext, requestOptions } from '@atc-web/atc-service-core/fastify';
+import { Cursor } from '../domain/audit-service.js';
 import { AuditError } from '../domain/errors.js';
 import { ApiKeyAuth } from './api-key-auth.js';
 import { Exporter } from './exporter.js';
@@ -31,8 +32,11 @@ export class AuditApi {
    * @param {import('../events/event-publisher.js').EventPublisher} [deps.publisher]
    * @param {import('../types.js').Logger} [deps.logger]
    * @param {string} deps.version
+   * @param {{ chainCheck: import('../chain-check.js').ChainCheck|null, anchorer: import('../anchorer.js').Anchorer|null }} [deps.health]
+   *   Background jobs whose state `/ready` and `/metrics` report; read at request time (they start after the app is built).
    */
-  constructor({ config, service, events, db, anchorSigner = null, publisher, logger, version }) {
+  constructor({ config, service, events, db, anchorSigner = null, publisher, logger, version, health }) {
+    this.health = health ?? { chainCheck: null, anchorer: null };
     this.config = config;
     this.publisher = publisher ?? null;
     this.service = service;
@@ -64,12 +68,12 @@ export class AuditApi {
     app.addHook('onSend', async (_request, reply) => {
       if (!reply.hasHeader('cache-control')) reply.header('cache-control', 'no-store');
     });
-    registerProbes(app, () => this.db.ping(), { cacheMs: AuditApi.READY_CACHE_MS });
+    registerProbes(app, () => this.db.ping(), { cacheMs: AuditApi.READY_CACHE_MS, extra: () => this.#chainReadiness() });
     registerOpenApi(app, new URL('../../openapi.yaml', import.meta.url));
     registerInfo(app, {
       service: 'atc-audit',
       version: this.version,
-      capabilities: ['chain-verification', 'anchors', 'export'],
+      capabilities: ['chain-verification', 'anchors', 'export', 'legal-holds', 'chain-self-check'],
       schemaVersion: this.db.schemaVersion,
     });
     app.get('/.well-known/audit-anchor-key', { logLevel: 'warn' }, async (_request, reply) => {
@@ -86,6 +90,16 @@ export class AuditApi {
     return app;
   }
 
+  /**
+   * `/ready` stays `200` with the chain self-check's last result; a failed check makes it `degraded`
+   * (the database still answers, but the log can no longer be trusted as is).
+   */
+  #chainReadiness() {
+    const st = this.health.chainCheck?.status;
+    if (!st) return {};
+    const chain = { ok: st.ok, at: new Date(st.at).toISOString(), seq: st.seq };
+    return st.ok ? { chain } : { status: 'degraded', chain };
+  }
 
   /** @param {FastifyInstance} api */
   async #registerV1(api) {
@@ -99,6 +113,7 @@ export class AuditApi {
     const s = this.service;
     const read = { preValidation: ApiKeyAuth.require('read') };
     const write = { preValidation: ApiKeyAuth.require('write') };
+    const admin = { preValidation: ApiKeyAuth.require('admin') };
 
     // ---- ingest
     api.post('/events', { ...write, schema: { body: Schemas.event } }, async (request, reply) => {
@@ -129,11 +144,22 @@ export class AuditApi {
     api.get('/events/export', { ...read, schema: { querystring: Schemas.exportQuery } }, async (request, reply) => {
       const q = /** @type {Record<string, string|undefined>} */ (request.query);
       const format = /** @type {'ndjson'|'csv'} */ (q.format ?? 'ndjson');
-      const rows = this.events.iterate(Views.filter(q), this.config.exportMaxRows, /** @type {'at'|'seq'|undefined} */ (q.order) ?? 'seq');
+      const after = q.cursor ? Cursor.decode(q.cursor) : undefined;
+      const rows = this.events.iterate(Views.filter(q), this.config.exportMaxRows, /** @type {'at'|'seq'|undefined} */ (q.order) ?? 'seq', after);
+      // The continuation cursor names the last row streamed, so it is only known at the end: an HTTP trailer.
+      /** @type {import('../types.js').EventRow|null} */
+      let last = null;
+      const tracked = (function* track() {
+        for (const r of rows) { last = r; yield r; }
+      })();
       reply.type(Exporter.contentType(format));
       reply.header('content-disposition', `attachment; filename="audit-${new Date().toISOString().slice(0, 10)}.${format}"`);
       reply.header('x-export-max-rows', String(this.config.exportMaxRows));
-      return reply.send(Readable.from(Exporter.lines(rows, format)));
+      reply.trailer('x-next-cursor', async () => {
+        const end = /** @type {import('../types.js').EventRow|null} */ (last);
+        return end ? Cursor.encode(end) : (q.cursor ?? '');
+      });
+      return reply.send(Readable.from(Exporter.lines(tracked, format)));
     });
 
     api.get('/events/:id', { ...read, schema: { params: Schemas.idParams } }, async (request) => ({
@@ -162,6 +188,25 @@ export class AuditApi {
       if (!a) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'no anchor has been written yet' } });
       return { anchor: Views.anchor(a) };
     });
+
+    // ---- legal holds. This service is the audit sink, so it does not forward these writes through an
+    // AuditClient route config like the other services: it appends them to its own chain instead
+    // (source `atc-audit`, actions `atc-audit.hold.create` / `atc-audit.hold.delete`).
+    api.post('/holds', { ...admin, schema: { body: Schemas.holdCreate } }, async (request, reply) => {
+      const hold = s.createHold(/** @type {{ source?: string, from: string, to: string, reason: string }} */ (request.body), request.apiKeyId);
+      reply.header('location', `/v1/holds/${hold.id}`);
+      return reply.code(201).send({ hold: Views.hold(hold) });
+    });
+
+    api.get('/holds', { ...read, schema: { querystring: Schemas.holdsQuery } }, async (request) => {
+      const q = /** @type {{ limit?: string, cursor?: string }} */ (request.query);
+      const { items, nextCursor } = s.listHolds({ limit: q.limit ? Number(q.limit) : 50, cursor: q.cursor });
+      return { items: items.map(Views.hold), nextCursor };
+    });
+
+    api.delete('/holds/:id', { ...admin, schema: { params: Schemas.holdParams } }, async (request) => ({
+      hold: Views.hold(s.deleteHold(/** @type {{ id: string }} */ (request.params).id, request.apiKeyId)),
+    }));
 
     // ---- stats
     api.get('/stats', { ...read, schema: { querystring: Schemas.statsQuery } }, async (request) => {
@@ -197,6 +242,18 @@ export class AuditApi {
         '# HELP audit_db_bytes Database size.',
         '# TYPE audit_db_bytes gauge',
         `audit_db_bytes ${this.db.sizeBytes()}`,
+        '# HELP audit_chain_check_failures_total Failed scheduled chain self-checks since start.',
+        '# TYPE audit_chain_check_failures_total counter',
+        `audit_chain_check_failures_total ${this.health.chainCheck?.failures ?? 0}`,
+        '# HELP audit_chain_check_ok 1 when the last scheduled chain self-check passed, 0 when it failed, absent before the first.',
+        '# TYPE audit_chain_check_ok gauge',
+        ...(this.health.chainCheck?.status ? [`audit_chain_check_ok ${this.health.chainCheck.status.ok ? 1 : 0}`] : []),
+        '# HELP audit_anchor_already_anchored_total Times the chain head was found already anchored by an anchor this process had not written (restart or restore).',
+        '# TYPE audit_anchor_already_anchored_total counter',
+        `audit_anchor_already_anchored_total ${this.service.alreadyAnchored}`,
+        '# HELP audit_anchor_export_failures_total Anchors that could not be written to ANCHOR_EXPORT_DIR since start.',
+        '# TYPE audit_anchor_export_failures_total counter',
+        `audit_anchor_export_failures_total ${this.health.anchorer?.exportFailures ?? 0}`,
         ...(this.publisher?.metricLines() ?? []),
         '# HELP audit_process_uptime_seconds Process uptime.',
         '# TYPE audit_process_uptime_seconds gauge',

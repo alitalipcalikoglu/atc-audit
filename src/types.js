@@ -31,7 +31,11 @@
  * @property {number} metaMaxBytes
  * @property {string[]} redactKeys       Lower-case, normalised (no `_` or `-`).
  * @property {number} clockSkewSec       How far in the future a client `at` may be.
- * @property {number} maxBackdateSec     How far in the past a client `at` may be; 0 = unlimited.
+ * @property {number} atSkewPastMs       How far in the past a client `at` may be; 0 = unlimited.
+ * @property {Record<string, number>} retentionDaysBySource  Per-source retention overriding `retentionDays`.
+ * @property {number} chainCheckHours    Chain self-check interval; 0 = off.
+ * @property {{ url: string, secret: string, timeoutMs: number, allowHttp: boolean }|null} alertWebhook  Chain self-check alert target; null = off.
+ * @property {string|null} anchorExportDir  Where each new anchor is written as a signed JSON file; null = off.
  * @property {number} exportMaxRows
  * @property {number} verifyMaxRows
  * @property {string|null} anchorPrivateKeyPath        PEM, PKCS#8, Ed25519. Anchors are off when null.
@@ -142,3 +146,21 @@
 /** @typedef {import('fastify').FastifyBaseLogger} Logger */
 
 export {};
+
+/**
+ * @typedef {object} HoldRow
+ * @property {string} id
+ * @property {string|null} source   null = every source.
+ * @property {number} from_at       Event time, epoch ms, inclusive.
+ * @property {number} to_at         Event time, epoch ms, exclusive.
+ * @property {string} reason
+ * @property {string} created_by    API key id.
+ * @property {number} created_at
+ */
+
+/**
+ * @typedef {object} HoldRange
+ * @property {string|null} source
+ * @property {number} from_at
+ * @property {number} to_at
+ */

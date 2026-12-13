@@ -206,7 +206,7 @@ test('API: info', async (t) => {
   assert.equal(info.service, 'atc-audit');
   assert.equal(info.version, AUDIT_VERSION);
   assert.equal(info.apiVersion, 'v1');
-  assert.deepEqual(info.capabilities, ['chain-verification', 'anchors', 'export']);
+  assert.deepEqual(info.capabilities, ['chain-verification', 'anchors', 'export', 'legal-holds', 'chain-self-check']);
   assert.equal(typeof info.schemaVersion, 'number');
   assert.equal(typeof info.serviceCore, 'string');
 });
@@ -285,3 +285,27 @@ test('contract: the role check runs before body validation', async (t) => {
   assert.equal(denied.statusCode, 403, 'a read key is refused before its invalid body is looked at');
   assert.equal(JSON.parse(denied.body).error.code, 'FORBIDDEN');
 });
+
+test('API: client `at` older than AT_SKEW_PAST_MS (default seven days) is refused; redaction refuses meta nested deeper than its limit', async (t) => {
+  const { app } = await buildApp();
+  t.after(() => app.close());
+  const post = (/** @type {object} */ e) => app.inject({ method: 'POST', url: '/v1/events', headers: bearer(RW_KEY), payload: e });
+  const old = await post({ action: 'a.old', at: new Date(Date.now() - 8 * 86_400_000).toISOString() });
+  assert.deepEqual([old.statusCode, json(old).error.code], [400, 'TIMESTAMP_INVALID']);
+  assert.match(json(old).error.message, /AT_SKEW_PAST_MS/);
+  assert.equal((await post({ action: 'a.recent', at: new Date(Date.now() - 6 * 86_400_000).toISOString() })).statusCode, 201);
+
+  /** @type {any} */ let deep = { leaf: 1 };
+  for (let i = 0; i < 20; i++) deep = { deep };
+  const r = await post({ action: 'a.deep', meta: deep });
+  assert.deepEqual([r.statusCode, json(r).error.code], [400, 'INVALID_EVENT'], 'with redaction on, too-deep meta is refused, not stored half-redacted');
+  assert.match(json(r).error.message, /nesting deeper than 16 levels/);
+  /** @type {any} */ let ok = { password: 'x' };
+  for (let i = 0; i < 14; i++) ok = { ok };
+  const stored = await post({ action: 'a.ok', meta: ok });
+  assert.equal(stored.statusCode, 201);
+  let m = json(stored).event.meta;
+  while (m.ok) m = m.ok;
+  assert.deepEqual(m, { password: '[REDACTED]' }, 'within the limit, redaction still reaches the bottom');
+});
+

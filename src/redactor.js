@@ -17,7 +17,8 @@ export class Redactor {
   }
 
   /**
-   * Returns a redacted deep copy; the input is not mutated.
+   * Returns a redacted deep copy; the input is not mutated. Nesting deeper than {@link MAX_DEPTH}
+   * throws (the service answers `400 INVALID_EVENT`) rather than being stored half-redacted.
    * @template T
    * @param {T} value
    * @param {number} [depth]
@@ -25,7 +26,7 @@ export class Redactor {
    */
   apply(value, depth = 0) {
     if (this.keys.size === 0 || value === null || typeof value !== 'object') return value;
-    if (depth >= Redactor.MAX_DEPTH) return /** @type {T} */ (Redactor.PLACEHOLDER);
+    if (depth >= Redactor.MAX_DEPTH) throw new TypeError(`nesting deeper than ${Redactor.MAX_DEPTH} levels`);
     if (Array.isArray(value)) return /** @type {T} */ (value.map((v) => this.apply(v, depth + 1)));
     /** @type {Record<string, unknown>} */
     const out = {};

@@ -13,7 +13,7 @@ import { AnchorSigner } from '../src/crypto/anchor-signer.js';
 import { AuditService } from '../src/domain/audit-service.js';
 import { Redactor } from '../src/redactor.js';
 import { EventStore } from '../src/store/event-store.js';
-import { buildApp, memoryDb, record, testAnchorSigner } from './helpers.js';
+import { buildApp, memoryDb, purgeBefore, record, testAnchorSigner } from './helpers.js';
 
 /** Wires a service+events pair with anchors configured, over a fresh in-memory database. @param {import('../src/crypto/anchor-signer.js').AnchorSigner} signer */
 function serviceWith(signer) {
@@ -196,7 +196,7 @@ test('5. wrong public key: an anchor signed by one key does not verify under a s
 test('3. checkpoint tampering: a corrupted purge checkpoint poisons the trusted starting hash for everything after it', () => {
   const { db, events, service } = serviceWith(/** @type {any} */ (null));
   events.append([record({ action: 'a.b' }), record({ action: 'a.c' }), record({ action: 'a.d' })]);
-  const purged = events.purge(Date.now() + 1); // purge everything, leaving a checkpoint at seq 3
+  const purged = purgeBefore(events, Date.now() + 1); // purge everything, leaving a checkpoint at seq 3
   assert.equal(purged.checkpointSeq, 3);
   events.append([record({ action: 'a.e' })]); // seq 4, chained off the (currently correct) checkpoint
 

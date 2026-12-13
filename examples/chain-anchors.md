@@ -118,6 +118,48 @@ with that level of access couldn't also fake. It is worth doing when the receivi
 genuinely operated independently (a separate team, a customer's own system, a public log); it is not
 a substitute for that independence, and none is invented or assumed here.
 
+## Listing anchors
+
+```bash
+rcurl "$AUDIT/v1/chain/anchors?limit=2" | jq
+```
+
+```json
+{ "items": [ { "seq": 90211, "hash": "…", "at": "2026-12-14T10:00:00.000Z", "keyId": "3f9c0a1b2c3d4e5f", "signature": "…" } ], "nextCursor": "90103" }
+```
+
+Newest first; pass `nextCursor` back as `cursor`.
+
+## Exporting anchors as files (`ANCHOR_EXPORT_DIR`)
+
+```bash
+ANCHOR_PRIVATE_KEY_PATH=./keys/anchor-private.pem
+ANCHOR_EXPORT_DIR=/var/lib/atc-audit/anchors
+```
+
+Each new anchor becomes `/var/lib/atc-audit/anchors/anchor-0000000000090211.json`:
+
+```json
+{
+  "format": "atc-audit-anchor/1",
+  "service": "atc-audit",
+  "seq": 90211,
+  "hash": "9b1c…",
+  "at": "2026-12-14T10:00:00.000Z",
+  "atMs": 1797242400000,
+  "algorithm": "Ed25519",
+  "keyId": "3f9c0a1b2c3d4e5f",
+  "payload": "{\"at\":1797242400000,\"hash\":\"9b1c…\",\"seq\":90211}",
+  "signature": "…"
+}
+```
+
+The signature is made with the key at `ANCHOR_PRIVATE_KEY_PATH` over `payload`; check it with the public key from `/.well-known/audit-anchor-key` exactly as in "Verifying independently" above. Files appear atomically (written to a hidden temporary file, fsynced, renamed), so a sync agent never picks up half a file, and an existing file is never rewritten.
+
+Why bother: the `anchors` table sits in the same SQLite file as the events, so whoever can rewrite one can rewrite both, and restoring an old snapshot rolls both back. Ship the directory somewhere you do not control with the same credentials (a write-once bucket, another team's collector). Later, compare: if the newest exported anchor has a `seq` above `GET /v1/chain/head` or a `hash` that `GET /v1/chain/verify` disagrees with, history was cut short or rewritten.
+
+Pitfalls: the directory must be writable by the service user (startup fails otherwise); a full disk or permission change later is logged and counted in `audit_anchor_export_failures_total`, and the latest anchor's file is retried on the next tick. Older anchors missed during an outage are not back-filled: list them with `GET /v1/chain/anchors`.
+
 ## Backup
 
 Back up `keys/` (the anchor signing key pair, and the previous public key during a rotation)

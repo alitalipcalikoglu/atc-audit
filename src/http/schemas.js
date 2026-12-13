@@ -65,7 +65,7 @@ export class Schemas {
 
   static exportQuery = {
     type: 'object', additionalProperties: false,
-    properties: { ...Schemas.filter, order: Schemas.order, format: { type: 'string', enum: ['ndjson', 'csv'] } },
+    properties: { ...Schemas.filter, order: Schemas.order, format: { type: 'string', enum: ['ndjson', 'csv'] }, cursor: { type: 'string', maxLength: 128 } },
   };
 
   static verifyQuery = {
@@ -76,6 +76,25 @@ export class Schemas {
   static statsQuery = {
     type: 'object', additionalProperties: false,
     properties: { hours: { type: 'string', pattern: '^([1-9]|[1-9][0-9]|[1-6][0-9][0-9]|7[01][0-9]|720)$' } },
+  };
+
+  static holdId = { type: 'string', pattern: Ids.pattern('hld') };
+
+  static holdCreate = {
+    type: 'object', additionalProperties: false, required: ['from', 'to', 'reason'],
+    properties: {
+      source: Schemas.filter.source,
+      from: { type: 'string', format: 'date-time' },
+      to: { type: 'string', format: 'date-time' },
+      reason: { type: 'string', minLength: 1, maxLength: 500 },
+    },
+  };
+
+  static holdParams = { type: 'object', properties: { id: Schemas.holdId }, required: ['id'] };
+
+  static holdsQuery = {
+    type: 'object', additionalProperties: false,
+    properties: { limit: { type: 'string', pattern: '^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$' }, cursor: { type: 'string', maxLength: 128 } },
   };
 
   static anchorsQuery = {
