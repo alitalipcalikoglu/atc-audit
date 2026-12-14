@@ -114,7 +114,7 @@ All settings come from environment variables and are validated at startup. See [
 | `CHAIN_CHECK_HOURS` | `24` | Interval of the chain self-check (also run at start); `0` = off, max 720. |
 | `ALERT_WEBHOOK_URL` | empty | Where a failed self-check posts a signed alert. `https` (http only with `ALLOW_INSECURE_URLS=true`); its host must be in `TARGET_ALLOWED_HOSTS`. |
 | `ALERT_WEBHOOK_SECRET` | empty | HMAC secret (≥ 32 chars) for the alert's `X-Audit-Signature`; required with the URL. |
-| `ALERT_WEBHOOK_TIMEOUT_MS` | `5000` | Alert request timeout, 500-30 000. |
+| `ALERT_WEBHOOK_TIMEOUT_MS` | `5000` | Alert post budget (address lookup, connect and response together), 500-30 000. |
 | `ANCHOR_EXPORT_DIR` | empty | Write each new anchor as a signed JSON file here (needs `ANCHOR_PRIVATE_KEY_PATH`); created at start, startup fails when it is not writable. |
 
 Shutdown budget: the force-exit budget is 10 000 (request drain) + `ANCHOR_WEBHOOK_TIMEOUT_MS` + `ALERT_WEBHOOK_TIMEOUT_MS` (0 without `ALERT_WEBHOOK_URL`) + `WEBHOOK_OUT_TIMEOUT_MS` (5 000 when events are off) + 5 000 = 25 000 ms by default, 30 000 ms with the alert webhook on; PM2's `kill_timeout` (35 000) must stay above it when you raise any of these timeouts. This service is the audit sink and forwards nothing, so it has no `AUDIT_DRAIN_MS`. See [docs/READINESS.md](docs/READINESS.md).
@@ -126,7 +126,7 @@ Shutdown budget: the force-exit budget is 10 000 (request drain) + `ANCHOR_WEBHO
 - Hash chain over all stored fields with canonical JSON; verification detects modification, deletion and reordering. The chain has a single writer (one process per database).
 - CSV export neutralises formula injection; exports and lists run under the read role only.
 - Redaction is a safety net for accidental secrets in `meta`, not a substitute for not sending them. Meta nested deeper than 16 levels is refused with `400 INVALID_EVENT` while redaction is on (64 with it off), never stored half-redacted.
-- Outbound calls (`ANCHOR_WEBHOOK_URL`, `ALERT_WEBHOOK_URL`) go through the SSRF guard: `https`, public addresses unless `TARGET_ALLOW_PRIVATE`, the alert host must be allowlisted.
+- Outbound calls (`ANCHOR_WEBHOOK_URL`, `ALERT_WEBHOOK_URL`) go through the SSRF guard: `https`, public addresses unless `TARGET_ALLOW_PRIVATE`, the alert host must be allowlisted. Each post is bounded by its timeout from the address lookup on, so a hanging DNS resolver cannot hold it (or shutdown) past the budget.
 - Container runs as the unprivileged `node` user.
 
 ## Chain anchors

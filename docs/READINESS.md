@@ -66,9 +66,10 @@ call), `META_MAX_BYTES` (default 8192, per event's `meta` field after canonicali
 
 ## Timeouts
 
-None of its own on the receiving side. The one outbound call this service can make —
-`ANCHOR_WEBHOOK_URL`, if configured — times out at `ANCHOR_WEBHOOK_TIMEOUT_MS` (default 5000),
-service-core's standard `HttpCaller` behaviour.
+None of its own on the receiving side. The outbound webhook calls — `ANCHOR_WEBHOOK_URL` and
+`ALERT_WEBHOOK_URL`, if configured — end at `ANCHOR_WEBHOOK_TIMEOUT_MS` / `ALERT_WEBHOOK_TIMEOUT_MS`
+(default 5000 each). The budget covers the address lookup, the connect and the response together: a
+DNS resolver that never answers fails the post with `TIMEOUT` at that deadline and nothing is sent.
 
 ## Retry policy
 

@@ -1,4 +1,4 @@
-import { HttpCaller } from '@atc-web/atc-service-core/http';
+import { DeadlineCall } from './deadline-call.js';
 
 /** @typedef {import('@atc-web/atc-service-core/http').NetGuard} NetGuard */
 
@@ -17,7 +17,7 @@ export class AnchorWebhook {
    * @param {object} o
    * @param {string} o.url
    * @param {NetGuard} o.guard
-   * @param {number} o.timeoutMs
+   * @param {number} o.timeoutMs  Budget of one post: address lookup, connect and response.
    */
   constructor({ url, guard, timeoutMs }) {
     this.url = url;
@@ -31,8 +31,7 @@ export class AnchorWebhook {
    *   decides what "best-effort" means (Anchorer logs and moves on, never blocks on this).
    */
   async post(anchor) {
-    const target = await this.guard.resolve(this.url);
     const body = JSON.stringify({ seq: anchor.seq, hash: anchor.hash, at: new Date(anchor.at).toISOString(), keyId: anchor.key_id, signature: anchor.signature });
-    await HttpCaller.send(target, 'POST', { 'content-type': 'application/json', 'user-agent': AnchorWebhook.USER_AGENT }, body, this.timeoutMs, 'anchor destination');
+    await DeadlineCall.send(this.guard, this.url, 'POST', { 'content-type': 'application/json', 'user-agent': AnchorWebhook.USER_AGENT }, body, this.timeoutMs, 'anchor destination');
   }
 }

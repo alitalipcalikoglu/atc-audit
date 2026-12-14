@@ -1,4 +1,5 @@
-import { HttpCaller, Signer } from '@atc-web/atc-service-core/http';
+import { Signer } from '@atc-web/atc-service-core/http';
+import { DeadlineCall } from './deadline-call.js';
 
 /** @typedef {import('@atc-web/atc-service-core/http').NetGuard} NetGuard */
 
@@ -17,7 +18,7 @@ export class AlertWebhook {
    * @param {string} o.url
    * @param {string} o.secret
    * @param {NetGuard} o.guard
-   * @param {number} o.timeoutMs
+   * @param {number} o.timeoutMs  Budget of one post: address lookup, connect and response.
    */
   constructor({ url, secret, guard, timeoutMs }) {
     this.url = url;
@@ -32,10 +33,9 @@ export class AlertWebhook {
    * @returns {Promise<void>} rejects on a refused target, a network error or a non-2xx answer.
    */
   async post(payload, now = Date.now()) {
-    const target = await this.guard.resolve(this.url);
     const body = JSON.stringify(payload);
     const u = new URL(this.url);
     const signature = Signer.sign(body, Math.floor(now / 1000), [this.secret], { method: 'POST', path: `${u.pathname}${u.search}` });
-    await HttpCaller.send(target, 'POST', { 'content-type': 'application/json', 'user-agent': AlertWebhook.USER_AGENT, [AlertWebhook.SIGNATURE_HEADER]: signature }, body, this.timeoutMs, 'alert destination');
+    await DeadlineCall.send(this.guard, this.url, 'POST', { 'content-type': 'application/json', 'user-agent': AlertWebhook.USER_AGENT, [AlertWebhook.SIGNATURE_HEADER]: signature }, body, this.timeoutMs, 'alert destination');
   }
 }
