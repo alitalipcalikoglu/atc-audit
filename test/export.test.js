@@ -10,7 +10,7 @@ const json = (/** @type {import('light-my-request').Response} */ r) => JSON.pars
 /**
  * GET over a real socket, so the `X-Next-Cursor` trailer arrives as it would for a client.
  * @param {number} port @param {string} path @param {() => void} [onFirstChunk]
- * @returns {Promise<{ status: number, body: string, trailers: NodeJS.Dict<string> }>}
+ * @returns {Promise<{ status: number, body: string, headers: import('node:http').IncomingHttpHeaders, trailers: NodeJS.Dict<string> }>}
  */
 function get(port, path, onFirstChunk) {
   return new Promise((resolve, reject) => {
@@ -19,7 +19,7 @@ function get(port, path, onFirstChunk) {
       let first = true;
       res.setEncoding('utf8');
       res.on('data', (c) => { body += c; if (first) { first = false; onFirstChunk?.(); } });
-      res.on('end', () => resolve({ status: Number(res.statusCode), body, trailers: res.trailers }));
+      res.on('end', () => resolve({ status: Number(res.statusCode), body, headers: res.headers, trailers: res.trailers }));
     }).on('error', reject).end();
   });
 }
@@ -49,6 +49,33 @@ test('export: the X-Next-Cursor trailer continues a capped export by seq, with t
   assert.equal(csv.trailers['x-next-cursor'], Cursor.encode(/** @type {any} */ (events.bySeq(100))));
   const none = await get(port, '/v1/events/export?source=nobody');
   assert.equal(none.trailers['x-next-cursor'], '', 'no rows and no cursor: an empty trailer');
+});
+
+test('export: with limit the X-Next-Cursor is a plain header too, equal to the trailer, and pages by seq without gaps', async (t) => {
+  const { app, events } = await buildApp({ EXPORT_MAX_ROWS: '100' });
+  t.after(() => app.close());
+  events.append(Array.from({ length: 23 }, () => record({ action: 'a.page' })));
+  await app.listen({ port: 0, host: '127.0.0.1' });
+  const port = /** @type {import('node:net').AddressInfo} */ (app.server.address()).port;
+  const seqs = [];
+  let cursor = '';
+  for (let page = 0; page < 5; page++) {
+    const r = await get(port, `/v1/events/export?action=a.page&limit=10${cursor ? `&cursor=${cursor}` : ''}`);
+    const rows = r.body.trim() ? r.body.trim().split('\n').map((l) => JSON.parse(l)) : [];
+    assert.equal(r.headers['x-next-cursor'], r.trailers['x-next-cursor'], 'header and trailer agree');
+    assert.ok(rows.length <= 10);
+    seqs.push(...rows.map((e) => e.seq));
+    cursor = String(r.headers['x-next-cursor']);
+    if (rows.length < 10) break;
+  }
+  assert.deepEqual(seqs, Array.from({ length: 23 }, (_, i) => i + 1));
+  const again = await get(port, `/v1/events/export?action=a.page&limit=10&cursor=${cursor}`);
+  assert.deepEqual([again.body, again.headers['x-next-cursor']], ['', cursor], 'nothing new: the same cursor back in the header');
+  const none = await get(port, '/v1/events/export?source=nobody&limit=10');
+  assert.equal(none.headers['x-next-cursor'], '', 'no rows and no cursor: an empty header');
+  const capped = await get(port, '/v1/events/export?limit=9999999');
+  assert.equal(capped.body.trim().split('\n').length, 23, 'limit above EXPORT_MAX_ROWS is capped, not refused');
+  assert.equal((await get(port, '/v1/events/export?limit=0')).status, 400);
 });
 
 test('export: a bad cursor is 400 INVALID_CURSOR; order=at continues by (at, seq)', async (t) => {

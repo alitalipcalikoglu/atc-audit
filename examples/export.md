@@ -36,7 +36,12 @@ done
 echo "resume later with cursor=$cursor"
 ```
 
-In Node, read `res.trailers['x-next-cursor']` after the `end` event of `http.get`. `fetch` does not expose trailers; use `node:http` or `undici.request` for paged exports.
+In Node, read `res.trailers['x-next-cursor']` after the `end` event of `http.get`. `fetch` does not expose trailers: send `limit=<rows>` instead and read `X-Next-Cursor` from the plain response headers (the page end is looked up before the body streams; the trailer still follows):
+
+```bash
+rcurl -D headers.txt "$AUDIT/v1/events/export?source=atc-auth&limit=5000" -o page.ndjson
+grep -i '^x-next-cursor:' headers.txt | head -1
+```
 
 What to expect:
 

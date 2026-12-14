@@ -187,7 +187,10 @@ call with the same cursor picks up what arrived since. Events ingested while a p
 `seq`s, so pages never skip or repeat a row (`test/export.test.js`). With `order=at` the cursor continues
 by `(at, seq)`, which can miss a late event dated before the cursor; use the default `order=seq` for
 complete incremental exports. Trailers need HTTP/1.1 chunked responses end to end: a proxy that drops
-them leaves the client with the rows only, and it restarts from the last cursor it received. See
+them leaves the client with the rows only, and it restarts from the last cursor it received. Clients that
+cannot read trailers (browser `fetch`, the console) send `limit=<rows>`: the page end is looked up first
+and `X-Next-Cursor` comes as a plain header before the body as well (exact by `seq`; with `order=at` a
+late backdated event can still slip between the lookup and the stream). See
 [examples/export.md](examples/export.md).
 
 ## Legal holds and per-source retention

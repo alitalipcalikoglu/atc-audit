@@ -145,8 +145,16 @@ export class AuditApi {
       const q = /** @type {Record<string, string|undefined>} */ (request.query);
       const format = /** @type {'ndjson'|'csv'} */ (q.format ?? 'ndjson');
       const after = q.cursor ? Cursor.decode(q.cursor) : undefined;
-      const rows = this.events.iterate(Views.filter(q), this.config.exportMaxRows, /** @type {'at'|'seq'|undefined} */ (q.order) ?? 'seq', after);
+      const order = /** @type {'at'|'seq'|undefined} */ (q.order) ?? 'seq';
+      const limit = q.limit ? Math.min(Number(q.limit), this.config.exportMaxRows) : this.config.exportMaxRows;
+      const rows = this.events.iterate(Views.filter(q), limit, order, after);
       // The continuation cursor names the last row streamed, so it is only known at the end: an HTTP trailer.
+      // With `limit` the page end is looked up first and sent as a plain header too, for clients that
+      // cannot read trailers (browser fetch, proxies): by seq the page cannot change under the lookup.
+      if (q.limit) {
+        const end = this.events.pageEnd(Views.filter(q), limit, order, after);
+        reply.header('x-next-cursor', end ? Cursor.encode(end) : (q.cursor ?? ''));
+      }
       /** @type {import('../types.js').EventRow|null} */
       let last = null;
       const tracked = (function* track() {

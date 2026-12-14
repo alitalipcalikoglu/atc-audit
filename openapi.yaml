@@ -343,7 +343,9 @@ paths:
         header). Same filters as `GET /v1/events`. After the last row the `X-Next-Cursor` HTTP trailer
         carries the continuation cursor (the last row streamed, or the `cursor` sent when no row
         followed it); pass it back as `cursor` with the same filters to continue. A page with fewer
-        rows than `X-Export-Max-Rows` reached the end at the time it ran.
+        rows than `X-Export-Max-Rows` reached the end at the time it ran. With `limit` the page is
+        capped at that many rows and `X-Next-Cursor` is also sent as a plain response header before
+        the body (looked up first; exact by `seq`), for clients that cannot read trailers.
       x-required-role: read
       parameters:
         - $ref: '#/components/parameters/SourceFilter'
@@ -363,6 +365,13 @@ paths:
         - $ref: '#/components/parameters/OrderParam'
         - $ref: '#/components/parameters/FormatParam'
         - $ref: '#/components/parameters/ExportCursorParam'
+        - name: limit
+          in: query
+          required: false
+          description: >-
+            Page size, 1 to `EXPORT_MAX_ROWS` (larger values are capped). When sent, `X-Next-Cursor`
+            is also a plain response header.
+          schema: { type: string, pattern: '^[1-9][0-9]{0,6}$' }
       responses:
         '200':
           description: >-
@@ -384,8 +393,8 @@ paths:
                 type: string
             X-Next-Cursor:
               description: >-
-                Sent as a trailer after the body: opaque continuation cursor. Empty when no row was
-                streamed and no `cursor` was sent.
+                Sent as a trailer after the body (and as a plain header too when `limit` is sent):
+                opaque continuation cursor. Empty when no row was streamed and no `cursor` was sent.
               schema:
                 type: string
           content:

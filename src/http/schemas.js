@@ -65,7 +65,7 @@ export class Schemas {
 
   static exportQuery = {
     type: 'object', additionalProperties: false,
-    properties: { ...Schemas.filter, order: Schemas.order, format: { type: 'string', enum: ['ndjson', 'csv'] }, cursor: { type: 'string', maxLength: 128 } },
+    properties: { ...Schemas.filter, order: Schemas.order, format: { type: 'string', enum: ['ndjson', 'csv'] }, cursor: { type: 'string', maxLength: 128 }, limit: { type: 'string', pattern: '^[1-9][0-9]{0,6}$' } },
   };
 
   static verifyQuery = {

@@ -212,6 +212,25 @@ export class EventStore {
   }
 
   /**
+   * The row a page of `limit` rows ends on (the last row when fewer remain, null when none): lets
+   * `/events/export?limit=` name its continuation cursor in a header before the body streams.
+   * @param {EventFilter} filter
+   * @param {number} limit
+   * @param {'at'|'seq'} [order]
+   * @param {{ seq: number, at: number }} [after]
+   * @returns {EventRow|null}
+   */
+  pageEnd(filter, limit, order = 'seq', after) {
+    const { where, params } = FilterSql.build(filter);
+    const bySeq = order === 'seq';
+    const sql = after ? `${where ? `${where} AND` : 'WHERE'} ${bySeq ? 'seq > ?' : '(at > ? OR (at = ? AND seq > ?))'}` : where;
+    const bounds = after ? (bySeq ? [after.seq] : [after.at, after.at, after.seq]) : [];
+    const sort = bySeq ? 'seq' : 'at, seq';
+    const stmt = this.db.prepare(`SELECT ${EventStore.COLUMNS} FROM (SELECT * FROM events ${sql} ORDER BY ${sort} ASC LIMIT ?) ORDER BY ${sort} DESC LIMIT 1`);
+    return /** @type {EventRow|null} */ (stmt.get(...params, ...bounds, limit) ?? null);
+  }
+
+  /**
    * @param {EventFilter} filter
    * @returns {number}
    */
