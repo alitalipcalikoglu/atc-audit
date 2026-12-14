@@ -2,7 +2,7 @@
  * Scheduled chain self-check: every `CHAIN_CHECK_HOURS` it runs `verify()` over the events appended
  * since the last successful check, chunk by chunk (`VERIFY_MAX_ROWS` each, yielding between chunks),
  * and confirms the last verified row still carries the hash it had. A failure turns `/ready` into
- * `degraded`, counts `audit_chain_check_failures_total` and posts one signed alert per failure
+ * `degraded`, counts `audit_chain_check_failures_total` (persisted, see `Counters`) and posts one signed alert per failure
  * episode when `ALERT_WEBHOOK_URL` is set. The position survives restarts (`chain_check` table).
  */
 export class ChainCheck {
@@ -23,7 +23,6 @@ export class ChainCheck {
     /** @type {NodeJS.Timeout|null} */
     this.timer = null;
     /** Failed checks since start. */
-    this.failures = 0;
     /** @type {{ ok: boolean, at: number, seq: number|null, reason?: string }|null} Result of the last check; null before the first. */
     this.status = null;
     /** @type {Promise<unknown>|null} */
@@ -119,7 +118,7 @@ export class ChainCheck {
       if (!wasOk) this.log.info({ seq: result.seq }, 'chain self-check passes again');
       return;
     }
-    this.failures++;
+    this.service.counters.add('chain_check_failures');
     this.log.error({ seq: result.seq, reason: result.reason }, 'chain self-check failed');
     this.notify = wasOk;
   }

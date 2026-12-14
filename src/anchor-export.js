@@ -55,9 +55,11 @@ export class AnchorExport {
 
   /**
    * @param {AnchorRow} a
-   * @returns {boolean} true when a file was written, false when it already existed.
+   * @returns {boolean} true when a file was written, false when it already existed or `a` is the
+   *   empty chain (seq 0 attests to nothing, so no `anchor-0000000000000000.json` is ever written).
    */
   write(a) {
+    if (!(Number(a.seq) >= 1)) return false;
     const file = this.fileFor(Number(a.seq));
     if (existsSync(file)) return false;
     const tmp = join(this.dir, `.anchor-${randomBytes(8).toString('hex')}.tmp`);

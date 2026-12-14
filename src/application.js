@@ -17,6 +17,7 @@ import { Maintenance } from './maintenance.js';
 import { Redactor } from './redactor.js';
 import { RetentionPolicy } from './retention.js';
 import { ChainCheckState } from './store/chain-check-state.js';
+import { Counters } from './store/counters.js';
 import { EventStore } from './store/event-store.js';
 import { HoldStore } from './store/hold-store.js';
 
@@ -35,17 +36,19 @@ export class Application {
     this.anchorSigner = config.anchorPrivateKeyPath
       ? AnchorSigner.fromFiles({ privateKeyPath: config.anchorPrivateKeyPath, previousPublicKeyPath: config.anchorPreviousPublicKeyPath })
       : null;
-    this.publisher = new EventPublisher({ source: 'atc-audit', target: config.webhookOut });
+    this.counters = new Counters(this.db);
+    this.publisher = new EventPublisher({ source: 'atc-audit', target: config.webhookOut, counters: this.counters });
     this.service = new AuditService({
       events: this.events,
       redactor: new Redactor(config.redactKeys),
-      options: { maxBatch: config.maxBatch, metaMaxBytes: config.metaMaxBytes, clockSkewMs: config.clockSkewSec * 1000, maxBackdateMs: config.atSkewPastMs, verifyMaxRows: config.verifyMaxRows },
+      options: { maxBatch: config.maxBatch, metaMaxBytes: config.metaMaxBytes, clockSkewMs: config.clockSkewSec * 1000, atSkewPastMs: config.atSkewPastMs, verifyMaxRows: config.verifyMaxRows },
       anchorSigner: this.anchorSigner,
       spike: new DeniedSpike(config.deniedSpike),
       publisher: this.publisher,
       holds: this.holds,
       retention: new RetentionPolicy(config.retentionDays, config.retentionDaysBySource),
       maxHolds: Config.MAX_HOLDS,
+      counters: this.counters,
     });
     /** @type {ChainCheck|null} */
     this.chainCheck = null;

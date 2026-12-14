@@ -31,7 +31,7 @@ test('API: health, ready, auth and roles', async (t) => {
 });
 
 test('API: ingest single event, source from key, redaction, idempotency', async (t) => {
-  const { app } = await buildApp({ MAX_BACKDATE_SEC: '0' }); // fixed past timestamps in this test
+  const { app } = await buildApp({ AT_SKEW_PAST_MS: '0' }); // fixed past timestamps in this test
   t.after(() => app.close());
   const body = {
     id: 'aud_mgx1k2ab1111222233334444',
@@ -101,7 +101,7 @@ test('API: validation and limits', async (t) => {
 });
 
 test('API: batch, list with filters and cursor, export', async (t) => {
-  const { app } = await buildApp({ MAX_BACKDATE_SEC: '0' }); // fixed past timestamps in this test
+  const { app } = await buildApp({ AT_SKEW_PAST_MS: '0' }); // fixed past timestamps in this test
   t.after(() => app.close());
   const events = [];
   for (let i = 0; i < 5; i++) {
@@ -223,12 +223,12 @@ test('API: rate limit per key', async (t) => {
 });
 
 test('API: backdating is bounded, receivedFrom/receivedTo and order=seq expose what a chosen `at` would hide, export is in seq order', async (t) => {
-  const { app } = await buildApp({ MAX_BACKDATE_SEC: '3600' });
+  const { app } = await buildApp({ AT_SKEW_PAST_MS: '3600000' });
   t.after(() => app.close());
   const now = Date.now();
   const post = (/** @type {object} */ e) => app.inject({ method: 'POST', url: '/v1/events', headers: bearer(RW_KEY), payload: e });
   const old = await post({ action: 'a.old', at: new Date(now - 2 * 3_600_000).toISOString() });
-  assert.deepEqual([old.statusCode, json(old).error.code], [400, 'TIMESTAMP_INVALID'], 'two hours back is over MAX_BACKDATE_SEC');
+  assert.deepEqual([old.statusCode, json(old).error.code], [400, 'TIMESTAMP_INVALID'], 'two hours back is over AT_SKEW_PAST_MS');
   assert.equal((await post({ action: 'a.back', at: new Date(now - 30 * 60_000).toISOString() })).statusCode, 201, 'half an hour back is fine');
   assert.equal((await post({ action: 'a.now' })).statusCode, 201);
   const list = (/** @type {string} */ qs) => app.inject({ url: `/v1/events?${qs}`, headers: bearer(READ_KEY) }).then(json);
@@ -243,7 +243,7 @@ test('API: backdating is bounded, receivedFrom/receivedTo and order=seq expose w
   assert.deepEqual(exp.body.trim().split('\n').map((l) => JSON.parse(l).action), ['a.back', 'a.now'], 'export: ingestion order');
   const byAt = await app.inject({ url: '/v1/events/export?order=at', headers: bearer(READ_KEY) });
   assert.deepEqual(byAt.body.trim().split('\n').map((l) => JSON.parse(l).action), ['a.back', 'a.now']);
-  const open = await buildApp({ MAX_BACKDATE_SEC: '0' });
+  const open = await buildApp({ AT_SKEW_PAST_MS: '0' });
   t.after(() => open.app.close());
   assert.equal((await open.app.inject({ method: 'POST', url: '/v1/events', headers: bearer(RW_KEY), payload: { action: 'a.old', at: '2001-01-01T00:00:00.000Z' } })).statusCode, 201, '0 lifts the bound');
 });
@@ -309,3 +309,14 @@ test('API: client `at` older than AT_SKEW_PAST_MS (default seven days) is refuse
   assert.deepEqual(m, { password: '[REDACTED]' }, 'within the limit, redaction still reaches the bottom');
 });
 
+
+test('API: list, export and anchor cursors are opaque; earlier formats and edited cursors are 400 INVALID_CURSOR', async (t) => {
+  const { app } = await buildApp({});
+  t.after(() => app.close());
+  const old = Buffer.from('1700000000000:5').toString('base64url');
+  const forged = Buffer.from(JSON.stringify({ at: -1, seq: 5 })).toString('base64url');
+  for (const url of [`/v1/events?cursor=${old}`, `/v1/events?cursor=${forged}`, `/v1/events/export?cursor=${old}`, '/v1/chain/anchors?cursor=2', `/v1/holds?cursor=${Buffer.from('h1').toString('base64url')}`]) {
+    const res = await app.inject({ url, headers: bearer(READ_KEY) });
+    assert.deepEqual([res.statusCode, json(res).error.code], [400, 'INVALID_CURSOR'], url);
+  }
+});

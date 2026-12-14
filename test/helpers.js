@@ -67,7 +67,7 @@ export function record(o = {}) {
 }
 
 /**
- * Fully wired Fastify app over an in-memory database.
+ * Fully wired Fastify app over an in-memory database (or the file named by a `DB_PATH` override).
  * @param {Record<string, string>} [overrides]
  * @param {import('../src/crypto/anchor-signer.js').AnchorSigner|null} [anchorSigner]
  */
@@ -78,12 +78,12 @@ export async function buildApp(overrides, anchorSigner = null, extra = {}) {
   const { EventStore } = await import('../src/store/event-store.js');
   const { HoldStore } = await import('../src/store/hold-store.js');
   const config = testConfig(overrides);
-  const db = memoryDb();
+  const db = config.dbPath === ':memory:' ? memoryDb() : new Database(config.dbPath);
   const events = new EventStore(db);
   const holds = new HoldStore(db);
   const service = new AuditService({
     events, redactor: new Redactor(config.redactKeys),
-    options: { maxBatch: config.maxBatch, metaMaxBytes: config.metaMaxBytes, clockSkewMs: config.clockSkewSec * 1000, maxBackdateMs: config.atSkewPastMs, verifyMaxRows: config.verifyMaxRows },
+    options: { maxBatch: config.maxBatch, metaMaxBytes: config.metaMaxBytes, clockSkewMs: config.clockSkewSec * 1000, atSkewPastMs: config.atSkewPastMs, verifyMaxRows: config.verifyMaxRows },
     anchorSigner, holds, retention: new RetentionPolicy(config.retentionDays, config.retentionDaysBySource), maxHolds: Config.MAX_HOLDS, ...extra,
   });
   const health = { chainCheck: null, anchorer: null, ...(/** @type {any} */ (extra).health ?? {}) };

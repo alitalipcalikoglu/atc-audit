@@ -114,7 +114,8 @@ export class Config {
       metaMaxBytes: r.integer('META_MAX_BYTES', 8_192, { min: 256, max: 1_048_576 }),
       redactKeys: Config.#parseRedactKeys(r.optional('REDACT_KEYS')),
       clockSkewSec: r.integer('CLOCK_SKEW_SEC', 300, { min: 0, max: 86_400 }),
-      atSkewPastMs: Config.#parseAtSkewPast(r),
+      // How far before receipt a client `at` may lie (default seven days, 0 = unlimited).
+      atSkewPastMs: r.integer('AT_SKEW_PAST_MS', Config.AT_SKEW_PAST_MS, { min: 0, max: 31_536_000_000 }),
       chainCheckHours: r.integer('CHAIN_CHECK_HOURS', 24, { min: 0, max: 720 }),
       alertWebhook: Config.#parseAlertWebhook(r, outboundTarget),
       anchorExportDir,
@@ -129,19 +130,6 @@ export class Config {
     });
   }
 
-  /**
-   * `AT_SKEW_PAST_MS` (default seven days, 0 = unlimited) bounds a client `at` below. The older
-   * `MAX_BACKDATE_SEC` is still read when `AT_SKEW_PAST_MS` is unset, so an existing `.env` keeps its
-   * bound; setting both is ambiguous and refused.
-   * @param {EnvReader} r
-   */
-  static #parseAtSkewPast(r) {
-    const ms = r.optional('AT_SKEW_PAST_MS');
-    const legacy = r.optional('MAX_BACKDATE_SEC');
-    if (ms !== '' && legacy !== '') throw new ConfigError('set AT_SKEW_PAST_MS or the older MAX_BACKDATE_SEC, not both');
-    if (legacy !== '') return r.integer('MAX_BACKDATE_SEC', 0, { min: 0, max: 31_536_000 }) * 1000;
-    return r.integer('AT_SKEW_PAST_MS', Config.AT_SKEW_PAST_MS, { min: 0, max: 31_536_000_000 });
-  }
 
   /**
    * `source:days,source2:days`: per-source retention overriding `RETENTION_DAYS`.

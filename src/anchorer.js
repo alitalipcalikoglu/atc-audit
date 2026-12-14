@@ -19,8 +19,6 @@ export class Anchorer {
     this.service = service;
     this.webhook = webhook;
     this.exporter = exporter;
-    /** Anchor files that could not be written since start. */
-    this.exportFailures = 0;
     this.log = log;
     this.options = options;
     /** @type {NodeJS.Timeout|null} */
@@ -60,9 +58,12 @@ export class Anchorer {
   #export(anchor) {
     if (!this.exporter || !anchor) return;
     try {
-      if (this.exporter.write(anchor)) this.log.info({ seq: anchor.seq }, 'chain anchor exported');
+      if (this.exporter.write(anchor)) {
+        this.service.counters.add('anchor_exports');
+        this.log.info({ seq: anchor.seq }, 'chain anchor exported');
+      }
     } catch (err) {
-      this.exportFailures++;
+      this.service.counters.add('anchor_export_failures');
       this.log.error({ err, seq: anchor.seq }, 'anchor export to ANCHOR_EXPORT_DIR failed; the anchor is still recorded locally');
     }
   }

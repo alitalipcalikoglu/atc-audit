@@ -142,7 +142,13 @@ paths:
       operationId: atc-audit.metrics.get
       tags: [operational]
       summary: Prometheus text-format metrics.
-      description: Authenticated (`read`), not subject to the `/v1` rate limiter.
+      description: >-
+        Authenticated (`read`), not subject to the `/v1` rate limiter. Gauges are computed from the
+        database at request time; every `*_total` counter (`audit_chain_check_failures_total`,
+        `audit_anchors_written_total`, `audit_anchor_already_anchored_total`, `audit_anchor_exports_total`,
+        `audit_anchor_export_failures_total`, `audit_holds_created_total`, `audit_holds_deleted_total`,
+        `audit_retention_deleted_total`, `events_publish_total{result}`) is stored in the database and
+        survives restarts.
       x-required-role: read
       x-stack-visibility: operational
       responses:
@@ -794,13 +800,13 @@ components:
     CursorParam:
       name: cursor
       in: query
-      description: Opaque keyset cursor from a previous page's `nextCursor`.
-      schema: { type: string, maxLength: 128 }
+      description: Opaque keyset cursor from a previous page's `nextCursor`; anything else is `400 INVALID_CURSOR`.
+      schema: { type: string, minLength: 1, maxLength: 512 }
     ExportCursorParam:
       name: cursor
       in: query
-      description: Continue after the row named by a previous export's `X-Next-Cursor` trailer.
-      schema: { type: string, maxLength: 128 }
+      description: Continue after the row named by a previous export's `X-Next-Cursor` trailer (opaque).
+      schema: { type: string, minLength: 1, maxLength: 512 }
     HoldsLimitParam:
       name: limit
       in: query
@@ -844,8 +850,8 @@ components:
     CursorSeqParam:
       name: cursor
       in: query
-      description: Opaque `nextCursor` from the previous page.
-      schema: { type: string, pattern: '^[1-9][0-9]{0,15}$' }
+      description: Opaque `nextCursor` from the previous page; a bare seq number or an edited cursor is `400 INVALID_CURSOR`.
+      schema: { type: string, minLength: 1, maxLength: 512 }
 
   responses:
     Unauthorized:

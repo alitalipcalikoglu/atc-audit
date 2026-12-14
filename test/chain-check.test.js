@@ -93,7 +93,7 @@ test('ChainCheck: a tampered row degrades /ready, counts the failure, alerts onc
 
   await check.run(6000);
   assert.equal(rx.got.length, 1, 'the same episode does not alert again');
-  assert.equal(check.failures, 2);
+  assert.equal(built.service.counters.get('chain_check_failures'), 2);
   assert.match((await built.app.inject({ url: '/metrics', headers: bearer(READ_KEY) })).body, /^audit_chain_check_failures_total 2$/m);
   assert.equal(new ChainCheckState(built.db).get(), null, 'a failed check does not advance the stored position');
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { test } from 'node:test';
-import { Cursor } from '../src/domain/audit-service.js';
+import { AuditService } from '../src/domain/audit-service.js';
 import { EventStore } from '../src/store/event-store.js';
 import { READ_KEY, RW_KEY, bearer, buildApp, memoryDb, record } from './helpers.js';
 
@@ -46,7 +46,7 @@ test('export: the X-Next-Cursor trailer continues a capped export by seq, with t
   assert.deepEqual([end.body, end.trailers['x-next-cursor']], ['', cursor], 'nothing new: empty body, the same cursor back');
   const csv = await get(port, '/v1/events/export?format=csv');
   assert.equal(csv.body.trim().split('\n').length, 101);
-  assert.equal(csv.trailers['x-next-cursor'], Cursor.encode(/** @type {any} */ (events.bySeq(100))));
+  assert.equal(csv.trailers['x-next-cursor'], AuditService.eventCursor(/** @type {any} */ (events.bySeq(100))));
   const none = await get(port, '/v1/events/export?source=nobody');
   assert.equal(none.trailers['x-next-cursor'], '', 'no rows and no cursor: an empty trailer');
 });
@@ -84,7 +84,7 @@ test('export: a bad cursor is 400 INVALID_CURSOR; order=at continues by (at, seq
   const bad = await app.inject({ url: '/v1/events/export?cursor=bm9wZQ', headers: bearer(READ_KEY) });
   assert.deepEqual([bad.statusCode, json(bad).error.code], [400, 'INVALID_CURSOR']);
   events.append([record({ at: 300 }), record({ at: 100 }), record({ at: 200 })]);
-  const after = Cursor.encode(/** @type {any} */ (events.bySeq(2)));
+  const after = AuditService.eventCursor(/** @type {any} */ (events.bySeq(2)));
   const r = await app.inject({ url: `/v1/events/export?order=at&cursor=${after}`, headers: bearer(READ_KEY) });
   assert.deepEqual(r.body.trim().split('\n').map((l) => JSON.parse(l).seq), [3, 1]);
 });

@@ -20,8 +20,9 @@ export class EventPublisher {
    * @param {typeof fetch} [o.fetchImpl]
    * @param {number} [o.backoffMs]  First retry delay; doubles per attempt.
    * @param {number} [o.capacity]
+   * @param {import('../store/counters.js').Counters} o.counters  Persistent `events_publish_total` counts.
    */
-  constructor({ source, target, fetchImpl = fetch, backoffMs = 500, capacity = EventPublisher.CAPACITY }) {
+  constructor({ source, target, fetchImpl = fetch, backoffMs = 500, capacity = EventPublisher.CAPACITY, counters }) {
     this.source = source;
     this.target = target;
     this.fetch = fetchImpl;
@@ -29,7 +30,7 @@ export class EventPublisher {
     this.capacity = capacity;
     /** @type {{ type: string, data: unknown, key: string }[]} */
     this.queue = [];
-    this.stats = { published: 0, sent: 0, dropped: 0, failed: 0 };
+    this.counters = counters;
     /** @type {{ warn: Function }|undefined} */
     this.logger = undefined;
     this.closing = false;
@@ -40,6 +41,12 @@ export class EventPublisher {
   }
 
   get enabled() { return this.target !== null; }
+
+  /** Totals since the database was created (they survive restarts). */
+  get stats() {
+    const c = this.counters;
+    return { published: c.get('events_publish_published'), sent: c.get('events_publish_sent'), dropped: c.get('events_publish_dropped'), failed: c.get('events_publish_failed') };
+  }
 
   /**
    * `WEBHOOK_OUT_URL` and `WEBHOOK_OUT_API_KEY`, both or neither (a key with `publish` or `write` on atc-webhook-out).
@@ -58,8 +65,8 @@ export class EventPublisher {
   /** Queue an event. @param {string} type @param {unknown} [data] @returns {boolean} false when disabled or closed. */
   publish(type, data = null) {
     if (!this.target || this.closing) return false;
-    this.stats.published += 1;
-    if (this.queue.length >= this.capacity) { this.queue.shift(); this.stats.dropped += 1; }
+    this.counters.add('events_publish_published');
+    if (this.queue.length >= this.capacity) { this.queue.shift(); this.counters.add('events_publish_dropped'); }
     this.queue.push({ type, data, key: `${this.source}:${randomUUID()}` });
     this.draining ??= this.#drain().finally(() => { this.draining = null; });
     return true;
@@ -81,7 +88,7 @@ export class EventPublisher {
       '# HELP events_publish_enabled 1 when WEBHOOK_OUT_URL is configured and events are published.',
       '# TYPE events_publish_enabled gauge',
       `events_publish_enabled ${this.enabled ? 1 : 0}`,
-      '# HELP events_publish_total Events by outcome (dropped = lost for good, failed = gave up after retries).',
+      '# HELP events_publish_total Events by outcome since the database was created (dropped = lost for good, failed = gave up after retries).',
       '# TYPE events_publish_total counter',
       `events_publish_total{result="published"} ${s.published}`,
       `events_publish_total{result="sent"} ${s.sent}`,
@@ -108,7 +115,7 @@ export class EventPublisher {
         }
       }
       this.queue.shift();
-      if (sent) this.stats.sent += 1; else this.stats.failed += 1;
+      this.counters.add(sent ? 'events_publish_sent' : 'events_publish_failed');
     }
   }
 

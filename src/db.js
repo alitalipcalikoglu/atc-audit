@@ -82,5 +82,11 @@ export class Database extends CoreDatabase {
       checked_at INTEGER NOT NULL
     );
     `,
+    `
+    CREATE TABLE settings (
+      key    TEXT PRIMARY KEY,
+      value  TEXT NOT NULL
+    );
+    `,
   ];
 }

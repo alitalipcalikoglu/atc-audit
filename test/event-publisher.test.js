@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ConfigError, EnvReader } from '@atc-web/atc-service-core/config';
+import { Database } from '../src/db.js';
 import { EventPublisher } from '../src/events/event-publisher.js';
+import { Counters } from '../src/store/counters.js';
 
 const target = { url: 'http://hook', apiKey: 'k', timeoutMs: 1000 };
+const counters = () => new Counters(new Database(':memory:'));
 const settle = async (/** @type {EventPublisher} */ p) => { await p.close(2000); };
 
 test('events: sent with a unique idempotency key, retried on failure, counted', async () => {
@@ -14,7 +17,7 @@ test('events: sent with a unique idempotency key, retried on failure, counted', 
     if (fail-- > 0) return new Response('x', { status: 503 });
     return new Response('{}', { status: 202 });
   });
-  const p = new EventPublisher({ source: 'atc-x', target, fetchImpl, backoffMs: 1 });
+  const p = new EventPublisher({ source: 'atc-x', target, fetchImpl, backoffMs: 1, counters: counters() });
   assert.equal(p.publish('ops.x.y', { a: 1 }), true);
   await settle(p);
   assert.equal(calls.length, 3);
@@ -28,13 +31,13 @@ test('events: sent with a unique idempotency key, retried on failure, counted', 
 
 test('events: gives up after the retries, drops the oldest when full, disabled does nothing', async () => {
   const fetchImpl = /** @type {typeof fetch} */ (async () => new Response('x', { status: 500 }));
-  const p = new EventPublisher({ source: 'atc-x', target, fetchImpl, backoffMs: 1, capacity: 2 });
+  const p = new EventPublisher({ source: 'atc-x', target, fetchImpl, backoffMs: 1, capacity: 2, counters: counters() });
   p.publish('a'); p.publish('b'); p.publish('c'); p.publish('d');
   await settle(p);
   assert.equal(p.stats.published, 4);
   assert.ok(p.stats.dropped >= 1 && p.stats.failed >= 1);
   assert.match(p.metricLines().join('\n'), /events_publish_enabled 1/);
-  const off = new EventPublisher({ source: 'atc-x', target: null });
+  const off = new EventPublisher({ source: 'atc-x', target: null, counters: counters() });
   assert.equal(off.publish('a'), false);
   assert.match(off.metricLines().join('\n'), /events_publish_enabled 0/);
 });

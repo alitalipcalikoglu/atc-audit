@@ -9,7 +9,6 @@ export class AuditError extends Error {
     TIMESTAMP_INVALID: 400,
     META_TOO_LARGE: 413,
     BATCH_TOO_LARGE: 413,
-    INVALID_CURSOR: 400,
     RANGE_TOO_LARGE: 400,
     FORBIDDEN: 403,
     INVALID_HOLD: 400,

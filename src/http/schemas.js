@@ -60,12 +60,12 @@ export class Schemas {
 
   static listQuery = {
     type: 'object', additionalProperties: false,
-    properties: { ...Schemas.filter, order: Schemas.order, limit: { type: 'string', pattern: '^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$' }, cursor: { type: 'string', maxLength: 128 } },
+    properties: { ...Schemas.filter, order: Schemas.order, limit: { type: 'string', pattern: '^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$' }, cursor: { type: 'string', minLength: 1, maxLength: 512 } },
   };
 
   static exportQuery = {
     type: 'object', additionalProperties: false,
-    properties: { ...Schemas.filter, order: Schemas.order, format: { type: 'string', enum: ['ndjson', 'csv'] }, cursor: { type: 'string', maxLength: 128 }, limit: { type: 'string', pattern: '^[1-9][0-9]{0,6}$' } },
+    properties: { ...Schemas.filter, order: Schemas.order, format: { type: 'string', enum: ['ndjson', 'csv'] }, cursor: { type: 'string', minLength: 1, maxLength: 512 }, limit: { type: 'string', pattern: '^[1-9][0-9]{0,6}$' } },
   };
 
   static verifyQuery = {
@@ -94,11 +94,11 @@ export class Schemas {
 
   static holdsQuery = {
     type: 'object', additionalProperties: false,
-    properties: { limit: { type: 'string', pattern: '^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$' }, cursor: { type: 'string', maxLength: 128 } },
+    properties: { limit: { type: 'string', pattern: '^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$' }, cursor: { type: 'string', minLength: 1, maxLength: 512 } },
   };
 
   static anchorsQuery = {
     type: 'object', additionalProperties: false,
-    properties: { limit: { type: 'string', pattern: '^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$' }, cursor: { type: 'string', pattern: '^[1-9][0-9]{0,15}$' } },
+    properties: { limit: { type: 'string', pattern: '^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$' }, cursor: { type: 'string', minLength: 1, maxLength: 512 } },
   };
 }

@@ -64,12 +64,11 @@ test('Config: webhook-out target and denied-spike settings', () => {
   assert.equal(Config.fromEnv(testEnv({ DENIED_SPIKE_THRESHOLD: '0' })).deniedSpike.threshold, 0);
 });
 
-test('Config: client `at` lower bound (AT_SKEW_PAST_MS, MAX_BACKDATE_SEC fallback)', () => {
+test('Config: client `at` lower bound (AT_SKEW_PAST_MS only)', () => {
   assert.equal(Config.fromEnv(testEnv()).atSkewPastMs, 7 * 86_400_000, 'seven days by default');
   assert.equal(Config.fromEnv(testEnv({ AT_SKEW_PAST_MS: '0' })).atSkewPastMs, 0, '0 lifts the bound');
   assert.equal(Config.fromEnv(testEnv({ AT_SKEW_PAST_MS: '3600000' })).atSkewPastMs, 3_600_000);
-  assert.equal(Config.fromEnv(testEnv({ MAX_BACKDATE_SEC: '86400' })).atSkewPastMs, 86_400_000, 'an existing .env keeps its bound');
-  assert.throws(() => Config.fromEnv(testEnv({ AT_SKEW_PAST_MS: '1', MAX_BACKDATE_SEC: '1' })), /not both/);
+  assert.equal(Config.fromEnv(testEnv({ MAX_BACKDATE_SEC: '60' })).atSkewPastMs, 7 * 86_400_000, 'the removed MAX_BACKDATE_SEC is not read');
   assert.throws(() => Config.fromEnv(testEnv({ AT_SKEW_PAST_MS: '-1' })), ConfigError);
 });
 

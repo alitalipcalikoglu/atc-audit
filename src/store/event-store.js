@@ -252,7 +252,7 @@ export class EventStore {
    * @returns {{ deleted: number, checkpointSeq: number|null }}
    */
   purge(policy, holds, now = Date.now()) {
-    return this.db.transaction(() => {
+    const run = () => {
       const firstKept = this.#firstKeptSeq(policy, holds, now);
       const lastSeq = firstKept === null ? this.maxSeq() : firstKept - 1;
       if (lastSeq === null || lastSeq < 1) return { deleted: 0, checkpointSeq: null };
@@ -262,7 +262,8 @@ export class EventStore {
       if (deleted === 0) return { deleted: 0, checkpointSeq: null };
       this.stmt.insertCheckpoint.run(lastSeq, last.hash, now);
       return { deleted, checkpointSeq: lastSeq };
-    });
+    };
+    return this.db.inTransaction ? run() : this.db.transaction(run);
   }
 
   /**

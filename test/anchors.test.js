@@ -21,7 +21,7 @@ function serviceWith(signer) {
   const events = new EventStore(db);
   const service = new AuditService({
     events, redactor: new Redactor([]),
-    options: { maxBatch: 500, metaMaxBytes: 8_192, clockSkewMs: 300_000, maxBackdateMs: 0, verifyMaxRows: 100_000 },
+    options: { maxBatch: 500, metaMaxBytes: 8_192, clockSkewMs: 300_000, atSkewPastMs: 0, verifyMaxRows: 100_000 },
     anchorSigner: signer,
   });
   return { db, events, service };
@@ -184,7 +184,7 @@ test('5. wrong public key: an anchor signed by one key does not verify under a s
 
   const signerB = testAnchorSigner(); // unrelated key pair, no previous-key link to A
   const { service: serviceWrongKey } = (() => {
-    const s2 = new AuditService({ events, redactor: new Redactor([]), options: { maxBatch: 500, metaMaxBytes: 8_192, clockSkewMs: 300_000, maxBackdateMs: 0, verifyMaxRows: 100_000 }, anchorSigner: signerB });
+    const s2 = new AuditService({ events, redactor: new Redactor([]), options: { maxBatch: 500, metaMaxBytes: 8_192, clockSkewMs: 300_000, atSkewPastMs: 0, verifyMaxRows: 100_000 }, anchorSigner: signerB });
     return { service: s2 };
   })();
   const v = serviceWrongKey.verify();
@@ -215,12 +215,12 @@ test('6. key rotation / old anchor verification end to end through AuditService.
   const newKeys = generateKeyPairSync('ed25519');
   const oldSigner = new AnchorSigner({ privateKey: oldKeys.privateKey, publicKey: oldKeys.publicKey });
   const { db, events } = serviceWith(oldSigner);
-  const service1 = new AuditService({ events, redactor: new Redactor([]), options: { maxBatch: 500, metaMaxBytes: 8_192, clockSkewMs: 300_000, maxBackdateMs: 0, verifyMaxRows: 100_000 }, anchorSigner: oldSigner });
+  const service1 = new AuditService({ events, redactor: new Redactor([]), options: { maxBatch: 500, metaMaxBytes: 8_192, clockSkewMs: 300_000, atSkewPastMs: 0, verifyMaxRows: 100_000 }, anchorSigner: oldSigner });
   events.append([record({ action: 'a.b' })]);
   service1.anchor(1000); // anchored under the old key
 
   const rotatedSigner = new AnchorSigner({ privateKey: newKeys.privateKey, publicKey: newKeys.publicKey, previousPublicKey: oldKeys.publicKey });
-  const service2 = new AuditService({ events, redactor: new Redactor([]), options: { maxBatch: 500, metaMaxBytes: 8_192, clockSkewMs: 300_000, maxBackdateMs: 0, verifyMaxRows: 100_000 }, anchorSigner: rotatedSigner });
+  const service2 = new AuditService({ events, redactor: new Redactor([]), options: { maxBatch: 500, metaMaxBytes: 8_192, clockSkewMs: 300_000, atSkewPastMs: 0, verifyMaxRows: 100_000 }, anchorSigner: rotatedSigner });
   events.append([record({ action: 'a.c' })]);
   service2.anchor(2000); // anchored under the new key
 

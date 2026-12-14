@@ -9,14 +9,14 @@ rcurl "$AUDIT/v1/events?limit=2"
 ```json
 {
   "items": [ { "id": "…", "seq": 903, "action": "order.create", "...": "…" }, { "id": "…", "seq": 902, "...": "…" } ],
-  "nextCursor": "MTc1ODAxMjM0NTY3ODo5MDI"
+  "nextCursor": "eyJhdCI6MTc1ODAxMjM0NTY3OCwic2VxIjo5MDJ9"
 }
 ```
 
-Pass `nextCursor` back as `cursor` for the next page; `null` means the end. Cursors are opaque and stable while you paginate even if new events arrive.
+Pass `nextCursor` back as `cursor` for the next page; `null` means the end. Cursors are opaque and stable while you paginate even if new events arrive; an edited cursor is `400 INVALID_CURSOR`.
 
 ```bash
-rcurl "$AUDIT/v1/events?limit=2&cursor=MTc1ODAxMjM0NTY3ODo5MDI"
+rcurl "$AUDIT/v1/events?limit=2&cursor=eyJhdCI6MTc1ODAxMjM0NTY3OCwic2VxIjo5MDJ9"
 ```
 
 ## Filters

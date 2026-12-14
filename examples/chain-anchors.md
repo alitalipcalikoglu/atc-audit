@@ -39,7 +39,7 @@ rcurl "$AUDIT/v1/chain/anchors?limit=20"
 ```
 
 ```json
-{ "items": [ { "seq": 903, "...": "…" }, { "seq": 840, "...": "…" } ], "nextCursor": "840" }
+{ "items": [ { "seq": 903, "...": "…" }, { "seq": 840, "...": "…" } ], "nextCursor": "eyJzZXEiOjg0MH0" }
 ```
 
 ## Verification checks anchors automatically
@@ -125,10 +125,10 @@ rcurl "$AUDIT/v1/chain/anchors?limit=2" | jq
 ```
 
 ```json
-{ "items": [ { "seq": 90211, "hash": "…", "at": "2026-12-14T10:00:00.000Z", "keyId": "3f9c0a1b2c3d4e5f", "signature": "…" } ], "nextCursor": "90103" }
+{ "items": [ { "seq": 90211, "hash": "…", "at": "2026-12-14T10:00:00.000Z", "keyId": "3f9c0a1b2c3d4e5f", "signature": "…" } ], "nextCursor": "eyJzZXEiOjkwMTAzfQ" }
 ```
 
-Newest first; pass `nextCursor` back as `cursor`.
+Newest first; pass `nextCursor` back as `cursor` (opaque; an edited one, or a bare seq number, is `400 INVALID_CURSOR`).
 
 ## Exporting anchors as files (`ANCHOR_EXPORT_DIR`)
 

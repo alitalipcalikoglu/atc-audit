@@ -41,7 +41,7 @@ npm run typecheck
 - **Roles.** Keys are `write` (producers), `read` (dashboards, exporters), `readwrite`, or `admin` (everything, plus placing and releasing legal holds).
 - **Hash chain.** `hash = SHA-256(prevHash + "\n" + canonical JSON of the event)`. Editing, removing or reordering a stored event breaks every later hash; `GET /v1/chain/verify` recomputes and reports the first broken position.
 - **Signed anchors (optional; on in the stack's setup, which generates `keys/anchor-private.pem`).** With `ANCHOR_PRIVATE_KEY_PATH` set, a periodic job signs the current chain head (Ed25519) and records it in `anchors`; `verify()` checks any anchor in range against both the recomputed hash and its signature. See "Chain anchors" below.
-- **Ids and lists.** Stored events are `evt_<time><random>` (the platform's one id format) and carry `seq` in the hash chain; lists answer `{ items, nextCursor }`.
+- **Ids and lists.** Stored events are `evt_<time><random>` (the platform's one id format) and carry `seq` in the hash chain; lists answer `{ items, nextCursor }` with an opaque cursor (events, export, anchors and holds alike); an edited or foreign cursor is `400 INVALID_CURSOR`.
 - **Idempotent writes.** An optional client `id` (8-128 characters; core's AuditClient sends `aud_<time><random>`) makes retries safe: the same `id` from the same source returns the stored event instead of a duplicate.
 - **Redaction.** Values under keys like `password`, `token`, `authorization`, `cardNumber` are replaced with `[REDACTED]` inside `meta` before hashing and storage (`REDACT_KEYS`).
 - **Retention without gaps.** `RETENTION_DAYS` (and per source `RETENTION_DAYS_BY_SOURCE`) purges only a prefix of the sequence and keeps a checkpoint hash, so the remaining chain still verifies. Legal holds (`/v1/holds`) mark event-time ranges retention never deletes.
@@ -109,7 +109,7 @@ All settings come from environment variables and are validated at startup. See [
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AT_SKEW_PAST_MS` | `604800000` (7 days) | How far before receipt a client `at` may lie; older is `400 TIMESTAMP_INVALID`. `0` = unlimited. The older `MAX_BACKDATE_SEC` is still read when this is unset; setting both is refused. |
+| `AT_SKEW_PAST_MS` | `604800000` (7 days) | How far before receipt a client `at` may lie; older is `400 TIMESTAMP_INVALID`. `0` = unlimited. |
 | `RETENTION_DAYS_BY_SOURCE` | empty | `source:days,...` overriding `RETENTION_DAYS` per source, e.g. `atc-auth:365,atc-payments:3650`. |
 | `CHAIN_CHECK_HOURS` | `24` | Interval of the chain self-check (also run at start); `0` = off, max 720. |
 | `ALERT_WEBHOOK_URL` | empty | Where a failed self-check posts a signed alert. `https` (http only with `ALLOW_INSECURE_URLS=true`); its host must be in `TARGET_ALLOWED_HOSTS`. |
@@ -235,7 +235,7 @@ where `signature` is the Ed25519 signature made with the key at `ANCHOR_PRIVATE_
 (canonical `{"at","hash","seq"}`), verifiable with only the public key from
 `/.well-known/audit-anchor-key`. Files are written atomically (temporary file, fsync, rename), never
 rewritten, and the latest anchor's file is rewritten on the next tick if someone removed it. A failed
-write is logged and counted (`audit_anchor_export_failures_total`); the anchor itself is already stored.
+write is logged and counted (`audit_anchor_export_failures_total`, written files in `audit_anchor_exports_total`); the anchor itself is already stored. An empty chain (no event yet, head seq 0) is never anchored, so no `anchor-0000000000000000.json` is written.
 `GET /v1/chain/anchors` lists the same anchors, cursor-paged.
 
 Why an external copy matters: the anchors table lives in the same SQLite file as the events. Whoever can
@@ -258,7 +258,8 @@ Class-based; dependencies are injected through constructors, `src/application.js
 | `Canonical`, `HashChain` | `src/chain.js` | Deterministic JSON and chain hashing/verification |
 | `Redactor` | `src/redactor.js` | Sensitive-key replacement in metadata |
 | `EventStore`, `FilterSql` | `src/store/event-store.js` | Append, query, iterate, purge with checkpoints, aggregates |
-| `AuditService`, `Cursor` | `src/domain/audit-service.js` | Normalisation, ingest, listing, verification, stats |
+| `AuditService` | `src/domain/audit-service.js` | Normalisation, ingest, listing, verification, stats |
+| `Counters` | `src/store/counters.js` | Persistent `/metrics` `*_total` counters in the `settings` table |
 | `AuditError` | `src/domain/errors.js` | Error codes and HTTP statuses |
 | `AuditApi`, `ApiKeyAuth`, `Schemas`, `Views`, `Exporter` | `src/http/` | Fastify routes, roles, shapes, streaming export |
 | `Maintenance` | `src/maintenance.js` | Hourly retention purge |
@@ -309,7 +310,7 @@ The outbound calls this service can make — `ANCHOR_WEBHOOK_URL` and `ALERT_WEB
 configured — do not carry a trace header either, since they post a signed anchor record or a signed alert
 to an external, operator-configured target, not a request being proxied (proven by a security-regression test — see
 [OBSERVABILITY.md](../atc-stack/docs/OBSERVABILITY.md)).
-`/metrics` is database-derived except the `*_total` counters of the chain self-check, anchor export and already-anchored heads, which count since process start.
+`/metrics` is database-derived: the gauges are computed at request time, and every `*_total` counter (`audit_chain_check_failures_total`, `audit_anchors_written_total`, `audit_anchor_already_anchored_total`, `audit_anchor_exports_total`, `audit_anchor_export_failures_total`, `audit_holds_created_total`, `audit_holds_deleted_total`, `audit_retention_deleted_total`, `events_publish_total{result}`) is a row in the `settings` table, so a restart does not reset it. Counters that count a row (anchors written, holds, retention deletions) move in the same transaction as that row. `audit_events_total` is a gauge of the stored events, not a counter.
 
 ## Backup / restore
 

@@ -1,6 +1,8 @@
 import { Ids } from '@atc-web/atc-service-core/ids';
+import { Cursor } from '@atc-web/atc-service-core/pagination';
 import { isIP } from 'node:net';
 import { Canonical, HashChain } from '../chain.js';
+import { Counters } from '../store/counters.js';
 import { AuditError } from './errors.js';
 
 /** @typedef {import('../store/event-store.js').EventStore} EventStore */
@@ -16,7 +18,7 @@ import { AuditError } from './errors.js';
  * @property {number} maxBatch
  * @property {number} metaMaxBytes
  * @property {number} clockSkewMs
- * @property {number} maxBackdateMs  0 = unlimited.
+ * @property {number} atSkewPastMs  0 = unlimited.
  * @property {number} verifyMaxRows
  */
 
@@ -38,14 +40,14 @@ export class AuditService {
    * @param {import('../store/hold-store.js').HoldStore|null} [deps.holds]  Legal holds; without it the hold use-cases are unavailable.
    * @param {import('../retention.js').RetentionPolicy|null} [deps.retention]  For the retention block of {@link stats}.
    * @param {number} [deps.maxHolds]
+   * @param {Counters} [deps.counters]  Persistent `/metrics` counters; defaults to the events database.
    */
-  constructor({ events, redactor, options, anchorSigner = null, spike = null, publisher, holds = null, retention = null, maxHolds = 100 }) {
+  constructor({ events, redactor, options, anchorSigner = null, spike = null, publisher, holds = null, retention = null, maxHolds = 100, counters }) {
     this.events = events;
+    this.counters = counters ?? new Counters(events.db);
     this.holds = holds;
     this.retention = retention;
     this.maxHolds = maxHolds;
-    /** Times the anchorer found the chain head already anchored by a row it had not written in this process (a restart or a restored database). */
-    this.alreadyAnchored = 0;
     /** @type {number|null} Head seq this process last saw anchored. */
     this.lastAnchoredSeq = null;
     this.redactor = redactor;
@@ -87,7 +89,7 @@ export class AuditService {
       if (Number.isNaN(at)) throw new AuditError('TIMESTAMP_INVALID', `events[${index}].at is not a valid ISO 8601 timestamp`, { index });
       if (at > now + this.options.clockSkewMs) throw new AuditError('TIMESTAMP_INVALID', `events[${index}].at is more than ${this.options.clockSkewMs / 1000}s in the future`, { index });
       // Bounded below as well: a writer must not be able to date an event into the past so that recent views and exports never show it.
-      if (this.options.maxBackdateMs > 0 && at < now - this.options.maxBackdateMs) throw new AuditError('TIMESTAMP_INVALID', `events[${index}].at is more than ${this.options.maxBackdateMs / 1000}s in the past (AT_SKEW_PAST_MS)`, { index });
+      if (this.options.atSkewPastMs > 0 && at < now - this.options.atSkewPastMs) throw new AuditError('TIMESTAMP_INVALID', `events[${index}].at is more than ${this.options.atSkewPastMs / 1000}s in the past (AT_SKEW_PAST_MS)`, { index });
     }
     if (e.ip !== undefined && !isIP(e.ip)) throw new AuditError('INVALID_EVENT', `events[${index}].ip is not an IP address`, { index });
     /** @type {string|null} */
@@ -137,11 +139,32 @@ export class AuditService {
    * @param {{ limit: number, cursor?: string, order?: 'at'|'seq' }} page  `order`: `seq` (default, ingestion order, which a writer cannot influence) or `at` (event time).
    */
   list(filter, { limit, cursor, order = 'seq' }) {
-    const before = cursor ? Cursor.decode(cursor) : undefined;
+    const before = cursor === undefined ? undefined : AuditService.decodeEventCursor(cursor);
     const rows = this.events.list(filter, { limit: limit + 1, before, order });
     const items = rows.slice(0, limit);
     const last = items.at(-1);
-    return { items, nextCursor: rows.length > limit && last ? Cursor.encode(last) : null };
+    return { items, nextCursor: rows.length > limit && last ? AuditService.eventCursor(last) : null };
+  }
+
+  /** Opaque keyset position of an event row (list and export continuation). @param {{ at: number, seq: number }} row */
+  static eventCursor(row) {
+    return Cursor.encode({ at: Number(row.at), seq: Number(row.seq) });
+  }
+
+  /** @param {string} raw @returns {{ at: number, seq: number }} Throws core `CursorError` (400 INVALID_CURSOR). */
+  static decodeEventCursor(raw) {
+    const p = Cursor.decode(raw, AuditService.#isEventPosition);
+    return { at: p.at, seq: p.seq };
+  }
+
+  /** @param {Record<string, unknown>} p @returns {p is { at: number, seq: number }} */
+  static #isEventPosition(p) {
+    return Number.isSafeInteger(p.at) && Number(p.at) >= 0 && Number.isSafeInteger(p.seq) && Number(p.seq) >= 0;
+  }
+
+  /** @param {Record<string, unknown>} p @returns {p is { r: number }} */
+  static #isHoldPosition(p) {
+    return Number.isSafeInteger(p.r) && Number(p.r) > 0;
   }
 
   /**
@@ -205,14 +228,16 @@ export class AuditService {
 
   /**
    * Sign and record an anchor over the current chain head. Returns `null`, writing nothing, when
-   * the head hasn't advanced since the last anchor — nothing new to attest to, and `anchors.seq`
-   * is a `PRIMARY KEY` so re-anchoring an unchanged head would otherwise conflict.
+   * the chain is empty (seq 0: nothing to attest to) or the head hasn't advanced since the last
+   * anchor (`anchors.seq` is a `PRIMARY KEY`, so re-anchoring an unchanged head would conflict).
+   * `anchors_written` moves in the same transaction as the anchor row.
    * @param {number} [now]
    * @returns {import('../types.js').AnchorRow|null}
    */
   anchor(now = Date.now()) {
     if (!this.anchorSigner) throw new Error('AuditService.anchor(): no anchorSigner configured (ANCHOR_PRIVATE_KEY_PATH)');
     const head = this.events.head();
+    if (head.seq === 0) return null;
     const last = this.events.latestAnchor();
     if (last && last.seq > head.seq) throw new Error(`chain head is seq ${head.seq} but anchor seq ${last.seq} exists: events were removed from the end`);
     if (last && last.seq === head.seq) {
@@ -221,7 +246,12 @@ export class AuditService {
       return null;
     }
     const signature = this.anchorSigner.sign({ seq: head.seq, hash: head.hash, at: now });
-    const stored = this.events.recordAnchor({ seq: head.seq, hash: head.hash, at: now, keyId: this.anchorSigner.keyId, signature });
+    const keyId = this.anchorSigner.keyId;
+    const stored = this.events.db.transaction(() => {
+      const r = this.events.recordAnchor({ seq: head.seq, hash: head.hash, at: now, keyId, signature });
+      if (!('conflict' in r)) this.counters.add('anchors_written');
+      return r;
+    });
     if ('conflict' in stored) {
       // An anchor for this seq already exists (written before a restart or a restore): it is the anchor, unless it attests to another hash.
       if (stored.conflict.hash !== head.hash) throw new Error(`anchor seq ${head.seq} does not match the chain head hash: the chain was rewritten after it was anchored`);
@@ -238,7 +268,7 @@ export class AuditService {
    * @param {number} seq
    */
   #noteAnchored(seq) {
-    if (this.lastAnchoredSeq !== seq) this.alreadyAnchored++;
+    if (this.lastAnchoredSeq !== seq) this.counters.add('anchor_already_anchored');
     this.lastAnchoredSeq = seq;
   }
 
@@ -261,6 +291,7 @@ export class AuditService {
     this.events.db.transaction(() => {
       holds.insert(row);
       this.#selfEvent('atc-audit.hold.create', keyId, row, now);
+      this.counters.add('holds_created');
     });
     return row;
   }
@@ -270,16 +301,11 @@ export class AuditService {
    */
   listHolds({ limit, cursor }) {
     const holds = this.#holds();
-    let beforeRid;
-    if (cursor) {
-      const m = /^h(\d{1,16})$/.exec(Buffer.from(cursor, 'base64url').toString());
-      if (!m) throw new AuditError('INVALID_CURSOR', 'cursor is not valid');
-      beforeRid = Number(m[1]);
-    }
+    const beforeRid = cursor === undefined ? undefined : Cursor.decode(cursor, AuditService.#isHoldPosition).r;
     const rows = holds.list({ limit: limit + 1, beforeRid });
     const items = rows.slice(0, limit);
     const last = items.at(-1);
-    return { items, nextCursor: rows.length > limit && last ? Buffer.from(`h${last.rid}`).toString('base64url') : null };
+    return { items, nextCursor: rows.length > limit && last ? Cursor.encode({ r: last.rid }) : null };
   }
 
   /**
@@ -295,6 +321,7 @@ export class AuditService {
     this.events.db.transaction(() => {
       holds.delete(id);
       this.#selfEvent('atc-audit.hold.delete', keyId, row, now);
+      this.counters.add('holds_deleted');
     });
     return row;
   }
@@ -337,26 +364,17 @@ export class AuditService {
   }
 
   /**
-   * Retention run: delete what every rule lets go of (see `EventStore.purge`).
+   * Retention run: delete what every rule lets go of (see `EventStore.purge`); `retention_deleted`
+   * moves in the same transaction as the delete.
    * @param {number} [now]
    */
   purge(now = Date.now()) {
-    if (!this.retention) throw new Error('AuditService: no retention policy configured');
-    return this.events.purge(this.retention, this.holds?.all() ?? [], now);
-  }
-}
-
-/** Opaque keyset cursor: `at:seq` in base64url. */
-export class Cursor {
-  /** @param {EventRow} row */
-  static encode(row) {
-    return Buffer.from(`${row.at}:${row.seq}`).toString('base64url');
-  }
-
-  /** @param {string} cursor */
-  static decode(cursor) {
-    const m = /^(\d{1,16}):(\d{1,16})$/.exec(Buffer.from(cursor, 'base64url').toString());
-    if (!m) throw new AuditError('INVALID_CURSOR', 'cursor is not valid');
-    return { at: Number(m[1]), seq: Number(m[2]) };
+    const retention = this.retention;
+    if (!retention) throw new Error('AuditService: no retention policy configured');
+    return this.events.db.transaction(() => {
+      const r = this.events.purge(retention, this.holds?.all() ?? [], now);
+      this.counters.add('retention_deleted', r.deleted);
+      return r;
+    });
   }
 }

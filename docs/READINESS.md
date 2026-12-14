@@ -107,8 +107,9 @@ visible by their absence, not a false pass.
 
 `GET /metrics`: every number (`audit_events_total`, `audit_events_by_source`,
 `audit_events_received_last_hour`, `audit_oldest_event_age_seconds`, plus chain head/db-size
-gauges) is computed from the database at request time — none are process-local counters, so a
-restart does not reset anything `/metrics` reports.
+gauges) is computed from the database at request time, and every `*_total` counter is a row in the
+`settings` table (incremented in the transaction of the row it counts where there is one), so a
+restart does not reset anything `/metrics` reports (`test/counters.test.js`).
 
 ## Logging
 

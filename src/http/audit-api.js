@@ -3,7 +3,8 @@ import { Readable } from 'node:stream';
 import rateLimit from '@fastify/rate-limit';
 import Fastify from 'fastify';
 import { createErrorHandler, registerInfo, registerOpenApi, registerProbes, registerRequestContext, requestOptions } from '@atc-web/atc-service-core/fastify';
-import { Cursor } from '../domain/audit-service.js';
+import { Cursor } from '@atc-web/atc-service-core/pagination';
+import { AuditService } from '../domain/audit-service.js';
 import { AuditError } from '../domain/errors.js';
 import { ApiKeyAuth } from './api-key-auth.js';
 import { Exporter } from './exporter.js';
@@ -11,7 +12,6 @@ import { Schemas } from './schemas.js';
 import { Views } from './views.js';
 
 /** @typedef {import('../config.js').Config} Config */
-/** @typedef {import('../domain/audit-service.js').AuditService} AuditService */
 /** @typedef {import('../types.js').EventInput} EventInput */
 /** @typedef {import('fastify').FastifyInstance} FastifyInstance */
 
@@ -144,7 +144,7 @@ export class AuditApi {
     api.get('/events/export', { ...read, schema: { querystring: Schemas.exportQuery } }, async (request, reply) => {
       const q = /** @type {Record<string, string|undefined>} */ (request.query);
       const format = /** @type {'ndjson'|'csv'} */ (q.format ?? 'ndjson');
-      const after = q.cursor ? Cursor.decode(q.cursor) : undefined;
+      const after = q.cursor === undefined ? undefined : AuditService.decodeEventCursor(q.cursor);
       const order = /** @type {'at'|'seq'|undefined} */ (q.order) ?? 'seq';
       const limit = q.limit ? Math.min(Number(q.limit), this.config.exportMaxRows) : this.config.exportMaxRows;
       const rows = this.events.iterate(Views.filter(q), limit, order, after);
@@ -153,7 +153,7 @@ export class AuditApi {
       // cannot read trailers (browser fetch, proxies): by seq the page cannot change under the lookup.
       if (q.limit) {
         const end = this.events.pageEnd(Views.filter(q), limit, order, after);
-        reply.header('x-next-cursor', end ? Cursor.encode(end) : (q.cursor ?? ''));
+        reply.header('x-next-cursor', end ? AuditService.eventCursor(end) : (q.cursor ?? ''));
       }
       /** @type {import('../types.js').EventRow|null} */
       let last = null;
@@ -165,7 +165,7 @@ export class AuditApi {
       reply.header('x-export-max-rows', String(this.config.exportMaxRows));
       reply.trailer('x-next-cursor', async () => {
         const end = /** @type {import('../types.js').EventRow|null} */ (last);
-        return end ? Cursor.encode(end) : (q.cursor ?? '');
+        return end ? AuditService.eventCursor(end) : (q.cursor ?? '');
       });
       return reply.send(Readable.from(Exporter.lines(tracked, format)));
     });
@@ -185,10 +185,11 @@ export class AuditApi {
     api.get('/chain/anchors', { ...read, schema: { querystring: Schemas.anchorsQuery } }, async (request) => {
       const q = /** @type {{ limit?: string, cursor?: string }} */ (request.query);
       const limit = q.limit ? Number(q.limit) : 50;
-      const rows = this.events.anchorsList({ limit: limit + 1, beforeSeq: q.cursor ? Number(q.cursor) : undefined });
+      const beforeSeq = q.cursor === undefined ? undefined : Cursor.decode(q.cursor, AuditApi.#isAnchorPosition).seq;
+      const rows = this.events.anchorsList({ limit: limit + 1, beforeSeq });
       const items = rows.slice(0, limit);
       const last = items.at(-1);
-      return { items: items.map(Views.anchor), nextCursor: rows.length > limit && last ? String(last.seq) : null };
+      return { items: items.map(Views.anchor), nextCursor: rows.length > limit && last ? Cursor.encode({ seq: Number(last.seq) }) : null };
     });
 
     api.get('/chain/anchors/latest', read, async (_request, reply) => {
@@ -224,6 +225,36 @@ export class AuditApi {
     });
   }
 
+  /** @param {Record<string, unknown>} p @returns {p is { seq: number }} */
+  static #isAnchorPosition(p) {
+    return Number.isSafeInteger(p.seq) && Number(p.seq) > 0;
+  }
+
+  /** HELP text of each persistent counter, printed as `audit_<name>_total`. */
+  static COUNTER_HELP = Object.freeze({
+    chain_check_failures: 'Failed scheduled chain self-checks.',
+    anchors_written: 'Anchors signed and recorded.',
+    anchor_already_anchored: 'Times the chain head was found already anchored by an anchor the running process had not written (restart or restore).',
+    anchor_exports: 'Anchor files written to ANCHOR_EXPORT_DIR.',
+    anchor_export_failures: 'Anchors that could not be written to ANCHOR_EXPORT_DIR.',
+    holds_created: 'Legal holds placed.',
+    holds_deleted: 'Legal holds released.',
+    retention_deleted: 'Events deleted by retention.',
+  });
+
+  /**
+   * `*_total` lines of the persistent counters: totals since the database was created, kept across
+   * restarts in the `settings` table (the `events_publish_*` counters print through the publisher).
+   * @param {import('../store/counters.js').Counters} counters
+   */
+  static counterLines(counters) {
+    return Object.entries(AuditApi.COUNTER_HELP).flatMap(([name, help]) => [
+      `# HELP audit_${name}_total ${help} Kept across restarts.`,
+      `# TYPE audit_${name}_total counter`,
+      `audit_${name}_total ${counters.get(name)}`,
+    ]);
+  }
+
   /** @param {FastifyInstance} ops */
   #registerMetrics(ops) {
     ops.addHook('onRequest', this.auth.hook);
@@ -250,18 +281,10 @@ export class AuditApi {
         '# HELP audit_db_bytes Database size.',
         '# TYPE audit_db_bytes gauge',
         `audit_db_bytes ${this.db.sizeBytes()}`,
-        '# HELP audit_chain_check_failures_total Failed scheduled chain self-checks since start.',
-        '# TYPE audit_chain_check_failures_total counter',
-        `audit_chain_check_failures_total ${this.health.chainCheck?.failures ?? 0}`,
         '# HELP audit_chain_check_ok 1 when the last scheduled chain self-check passed, 0 when it failed, absent before the first.',
         '# TYPE audit_chain_check_ok gauge',
         ...(this.health.chainCheck?.status ? [`audit_chain_check_ok ${this.health.chainCheck.status.ok ? 1 : 0}`] : []),
-        '# HELP audit_anchor_already_anchored_total Times the chain head was found already anchored by an anchor this process had not written (restart or restore).',
-        '# TYPE audit_anchor_already_anchored_total counter',
-        `audit_anchor_already_anchored_total ${this.service.alreadyAnchored}`,
-        '# HELP audit_anchor_export_failures_total Anchors that could not be written to ANCHOR_EXPORT_DIR since start.',
-        '# TYPE audit_anchor_export_failures_total counter',
-        `audit_anchor_export_failures_total ${this.health.anchorer?.exportFailures ?? 0}`,
+        ...AuditApi.counterLines(this.service.counters),
         ...(this.publisher?.metricLines() ?? []),
         '# HELP audit_process_uptime_seconds Process uptime.',
         '# TYPE audit_process_uptime_seconds gauge',

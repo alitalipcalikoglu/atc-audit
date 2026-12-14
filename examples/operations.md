@@ -22,14 +22,19 @@ audit_events_received_last_hour 1811
 audit_oldest_event_age_seconds 31535990
 audit_chain_head_seq 1204411
 audit_db_bytes 734003200
-audit_chain_check_failures_total 0
 audit_chain_check_ok 1
-audit_anchor_already_anchored_total 1
+audit_chain_check_failures_total 0
+audit_anchors_written_total 8760
+audit_anchor_already_anchored_total 3
+audit_anchor_exports_total 8760
 audit_anchor_export_failures_total 0
+audit_holds_created_total 4
+audit_holds_deleted_total 2
+audit_retention_deleted_total 51220
 audit_process_uptime_seconds 86400
 ```
 
-Alert ideas: `audit_events_received_last_hour == 0` during business hours (a producer stopped sending), `increase(audit_chain_head_seq)` flat, `audit_db_bytes` growth, `audit_chain_check_ok == 0`, `increase(audit_anchor_export_failures_total) > 0`. The `*_total` counters count since process start; `audit_anchor_already_anchored_total` rises by one after a restart or a restore whose head was already anchored.
+Alert ideas: `audit_events_received_last_hour == 0` during business hours (a producer stopped sending), `increase(audit_chain_head_seq)` flat, `audit_db_bytes` growth, `audit_chain_check_ok == 0`, `increase(audit_anchor_export_failures_total) > 0`. The `*_total` counters live in the database (`settings` table) and keep counting across restarts, so `increase()` and `rate()` see no resets from a deploy; restoring an older backup brings back that backup's totals. `audit_anchor_already_anchored_total` rises by one after a restart or a restore whose head was already anchored.
 
 ## Environment
 
