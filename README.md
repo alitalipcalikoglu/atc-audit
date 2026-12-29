@@ -302,7 +302,7 @@ tested for.
 
 ## Observability
 
-Accepts an inbound `X-Request-Id` unconditionally (an internal service, reached only from other
+Accepts an inbound `X-Request-Id` of up to 128 characters (a longer one is replaced by a fresh id; an internal service, reached only from other
 services) and logs it via Fastify's default request logging. Also parses an inbound `traceparent`,
 trusted only when `TRUST_PROXY=true` — the caller's trace-id is continued with a fresh span-id for
 this hop, both logged as `traceId`/`spanId` via `@atc-web/atc-service-core`'s `registerRequestContext`.

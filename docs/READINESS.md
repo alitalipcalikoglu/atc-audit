@@ -114,14 +114,14 @@ restart does not reset anything `/metrics` reports (`test/counters.test.js`).
 
 ## Logging
 
-Fastify's default request logging (`requestIdHeader: 'x-request-id'`, so it already logs whichever
+Fastify's default request logging (inbound `X-Request-Id` up to 128 characters, so it already logs whichever
 id the caller — gateway, console, or a peer service — sent), plus `traceId`/`spanId` (see Tracing
 below). Redacts `authorization`. See [OBSERVABILITY.md](../../atc-stack/docs/OBSERVABILITY.md) for the
 target vocabulary this does not yet fully emit (`service`, `version`).
 
 ## Tracing
 
-Accepts an inbound `X-Request-Id` unconditionally (internal service, reached only from other
+Accepts an inbound `X-Request-Id` of up to 128 characters (a longer one is replaced by a fresh id; internal service, reached only from other
 services on a private network — see OBSERVABILITY.md's trust-boundary discussion). Also parses an
 inbound `traceparent` via `@atc-web/atc-service-core`'s `registerRequestContext`, trust-gated on
 `TRUST_PROXY` (same boundary): trusted, the caller's trace-id is continued with a fresh span-id;
