@@ -88,5 +88,11 @@ export class Database extends CoreDatabase {
       value  TEXT NOT NULL
     );
     `,
+    `
+    -- The periodic pass over events that were verified before: how far the current pass got (0 = none in
+    -- progress) and when the last complete one ended (NULL = never).
+    ALTER TABLE chain_check ADD COLUMN full_seq INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE chain_check ADD COLUMN full_at INTEGER;
+    `,
   ];
 }

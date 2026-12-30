@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Database } from '../src/db.js';
+import { ChainCheckState } from '../src/store/chain-check-state.js';
 
 test('Stage 4 migration v1 -> v2: an existing database gains the anchors table on upgrade, with its v1 events intact', () => {
   const dir = mkdtempSync(join(tmpdir(), 'audit-db-v1v2-'));
@@ -68,10 +69,28 @@ test('migration v3 -> v4: the settings table (persistent counters) arrives with 
       VALUES ('e1', null, 'shop', 'a.b', 'success', 0, 0, ?, 'h1')`).run('0'.repeat(64));
     v3.close();
     const v4 = new Database(path);
-    assert.equal(v4.schemaVersion, 4);
+    assert.equal(v4.schemaVersion, Database.MIGRATIONS.length);
     assert.equal(/** @type {any} */ (v4.prepare('SELECT COUNT(*) n FROM events').get()).n, 1);
     assert.equal(/** @type {any} */ (v4.prepare('SELECT COUNT(*) n FROM settings').get()).n, 0, 'counters start at 0 (no row)');
     v4.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('migration v4 -> v5: the self-check keeps its position; the pass over the whole chain is due', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'audit-db-v4v5-'));
+  const path = join(dir, 'audit.db');
+  try {
+    class V4Only extends Database {
+      static MIGRATIONS = Database.MIGRATIONS.slice(0, 4);
+    }
+    const v4 = new V4Only(path);
+    v4.prepare('INSERT INTO chain_check (id, seq, hash, checked_at) VALUES (1, 9, ?, 1000)').run('h9');
+    v4.close();
+    const v5 = new Database(path);
+    assert.deepEqual(new ChainCheckState(v5).get(), { seq: 9, hash: 'h9', checkedAt: 1000, fullSeq: 0, fullAt: null });
+    v5.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

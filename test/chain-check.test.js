@@ -31,10 +31,10 @@ async function receiver() {
   return { got, url: `http://127.0.0.1:${port}/hooks/audit?env=test`, close: () => new Promise((r) => server.close(() => r(undefined))) };
 }
 
-/** @param {any} built @param {{ alert?: AlertWebhook|null, chunkRows?: number }} [o] */
-function checker(built, { alert = null, chunkRows = 2 } = {}) {
+/** @param {any} built @param {{ alert?: { post: (payload: any) => Promise<void> }|null, chunkRows?: number, fullMs?: number }} [o] */
+function checker(built, { alert = null, chunkRows = 2, fullMs = 0 } = {}) {
   const { log, lines } = silentLog();
-  const check = new ChainCheck({ service: built.service, state: new ChainCheckState(built.db), alert, log, options: { intervalMs: 3_600_000, chunkRows } });
+  const check = new ChainCheck({ service: built.service, state: new ChainCheckState(built.db), alert: /** @type {any} */ (alert), log, options: { intervalMs: 3_600_000, chunkRows, fullMs } });
   built.health.chainCheck = check;
   return { check, lines };
 }
@@ -48,7 +48,7 @@ test('ChainCheck: verifies in chunks, resumes from the last verified seq across 
   assert.deepEqual(before, { status: 'ok' }, 'no chain field before the first check');
   const r = await check.run(1000);
   assert.deepEqual(r, { ok: true, at: 1000, seq: 5 });
-  assert.deepEqual(new ChainCheckState(built.db).get(), { seq: 5, hash: built.events.head().hash, checkedAt: 1000 });
+  assert.deepEqual(new ChainCheckState(built.db).get(), { seq: 5, hash: built.events.head().hash, checkedAt: 1000, fullSeq: 0, fullAt: 1000 });
   const ready = json(await built.app.inject({ url: '/ready' }));
   assert.deepEqual(ready, { status: 'ok', chain: { ok: true, at: new Date(1000).toISOString(), seq: 5 } });
 
@@ -129,6 +129,97 @@ test('ChainCheck: a verified row rewritten later, a head shorter than the verifi
   const r3 = await checker(b3).check.run(2);
   assert.deepEqual([r3?.ok, r3?.seq], [false, 3]);
   assert.match(String(r3?.reason), /anchor seq 3 exists: events were removed from the end/);
+});
+
+const DAY = 86_400_000;
+
+test('ChainCheck: a row changed after it was verified is found by the next pass over the whole chain, and stays found', async (t) => {
+  const built = await buildApp();
+  t.after(() => built.app.close());
+  built.events.append(Array.from({ length: 7 }, () => record()));
+  const { check } = checker(built, { fullMs: 7 * DAY });
+  assert.equal((await check.run(DAY))?.ok, true);
+  built.db.raw.prepare("UPDATE events SET action = 'forged.action' WHERE seq = 4").run();
+  built.events.append([record()]);
+  assert.equal((await check.run(2 * DAY))?.ok, true, 'between passes only what is new is read');
+  const found = await check.run(8 * DAY);
+  assert.deepEqual([found?.ok, found?.seq, found?.reason], [false, 4, 'hash mismatch at seq 4']);
+  assert.equal(new ChainCheckState(built.db).get()?.fullSeq, 2, 'the pass keeps its place in front of the broken chunk');
+  assert.equal((await checker(built, { fullMs: 7 * DAY }).check.run(9 * DAY))?.ok, false, 'a restart does not make it pass');
+  built.db.raw.prepare("UPDATE events SET action = 'order.create' WHERE seq = 4").run();
+  assert.equal((await check.run(10 * DAY))?.ok, true);
+  assert.deepEqual([check.fullAt, new ChainCheckState(built.db).get()?.fullSeq], [10 * DAY, 0]);
+  assert.match((await built.app.inject({ url: '/metrics', headers: bearer(READ_KEY) })).body, /^audit_chain_full_check_age_seconds \d+$/m);
+
+  built.db.raw.prepare("UPDATE events SET action = 'forged.action' WHERE seq = 4").run();
+  assert.equal((await checker(built, { fullMs: 0 }).check.run(400 * DAY))?.ok, true, '0 turns the pass off');
+});
+
+test('ChainCheck: a pass over the whole chain resumes after a restart and is not confused by a retention purge between its chunks', async (t) => {
+  const built = await buildApp();
+  t.after(() => built.app.close());
+  built.events.append(Array.from({ length: 8 }, () => record({ receivedAt: 1000 })));
+  await checker(built, { fullMs: DAY }).check.run(1);
+  const verify = built.service.verify.bind(built.service);
+  /** @type {any[]} */
+  let ranges = [];
+  /** @type {(range: any) => void} */
+  let onVerify = () => {};
+  built.service.verify = (/** @type {any} */ range) => { ranges.push([range.fromSeq, range.toSeq]); const r = verify(range); onVerify(range); return r; };
+
+  const first = checker(built, { fullMs: DAY }).check;
+  onVerify = (range) => { if (range.fromSeq === 3) first.stopping = true; };
+  assert.equal(await first.run(2 * DAY), null, 'stopped after two chunks');
+  assert.deepEqual(ranges, [[8, 8], [1, 2], [3, 4]]);
+
+  ranges = [];
+  onVerify = (range) => { if (range.fromSeq === 5) built.db.raw.prepare('DELETE FROM events WHERE seq <= 7').run(); };
+  const purged = built.events.bySeq(7);
+  built.db.raw.prepare('INSERT INTO checkpoints (seq, hash, created_at) VALUES (7, ?, 1)').run(String(purged?.hash));
+  assert.equal((await checker(built, { fullMs: DAY }).check.run(3 * DAY))?.ok, true);
+  assert.deepEqual(ranges, [[8, 8], [5, 6], [8, 8]], 'goes on at seq 5, then at the first row the purge kept');
+});
+
+test('ChainCheck: an alert the receiver did not take is posted again with growing waits until it is taken', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const built = await buildApp();
+  t.after(() => built.app.close());
+  built.events.append([record(), record(), record()]);
+  let down = true;
+  /** @type {any[]} */
+  const posted = [];
+  const alert = { post: async (/** @type {any} */ p) => { posted.push(p); if (down) throw new Error('connect ECONNREFUSED'); } };
+  const { check, lines } = checker(built, { alert });
+  built.db.raw.prepare("UPDATE events SET action = 'forged.action' WHERE seq = 2").run();
+  await check.run(1000);
+  assert.equal(posted.length, 1);
+  assert.ok(lines.some((l) => l[0] === 'warn'));
+  t.mock.timers.tick(59_999);
+  assert.equal(posted.length, 1);
+  t.mock.timers.tick(1);
+  await check.posting;
+  assert.equal(posted.length, 2, 'after a minute, long before the next scheduled check');
+  t.mock.timers.tick(60_000);
+  assert.equal(posted.length, 2, 'the wait grows');
+  await check.run(2000);
+  assert.equal(posted.length, 3, 'the next check tries as well');
+  down = false;
+  t.mock.timers.tick(3_600_000);
+  await check.posting;
+  assert.deepEqual([posted.length, check.owed, posted[3].at], [4, null, new Date(2000).toISOString()]);
+  t.mock.timers.tick(7_200_000);
+  await check.run(3000);
+  assert.equal(posted.length, 4, 'accepted: the episode owes nothing more');
+
+  built.db.raw.prepare("UPDATE events SET action = 'order.create' WHERE seq = 2").run();
+  await check.run(4000);
+  down = true;
+  built.db.raw.prepare("UPDATE events SET hash = 'x' WHERE seq = 3").run();
+  await check.run(5000);
+  assert.equal(posted.length, 5, 'a new episode');
+  await check.stop();
+  t.mock.timers.tick(7_200_000);
+  assert.deepEqual([posted.length, check.retryTimer], [5, null], 'nothing is posted after stop()');
 });
 
 test('ChainCheck: stop() waits for a run in progress and the run ends at its next chunk; start() runs once and arms the timer', async (t) => {

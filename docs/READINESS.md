@@ -46,7 +46,7 @@ SIGTERM/SIGINT → stop the hourly maintenance timer → stop the anchor timer, 
 configured (an anchor mid-flight is not interrupted — it is synchronous DB work, and so is writing its
 `ANCHOR_EXPORT_DIR` file — only the *next* scheduled tick is what "stop" prevents; an anchor webhook in
 flight ends within `ANCHOR_WEBHOOK_TIMEOUT_MS`) → stop the chain self-check (`CHAIN_CHECK_HOURS`): a check
-in progress ends at its next chunk and an alert it is posting ends within `ALERT_WEBHOOK_TIMEOUT_MS` →
+in progress ends at its next chunk (the pass over the whole chain, every `CHAIN_FULL_CHECK_DAYS`, resumes there after the restart) and an alert it is posting ends within `ALERT_WEBHOOK_TIMEOUT_MS` →
 `app.close()` (an in-flight export finishes streaming) → `publisher.close(publisherCloseMs)` (the
 webhook-out event publisher drains for at most one delivery timeout) → close the database → exit 0. The
 force-exit budget is derived, not fixed: `Config.forceExitMs` = 10 000 (request drain; an export still
@@ -124,7 +124,7 @@ target vocabulary this does not yet fully emit (`service`, `version`).
 Accepts an inbound `X-Request-Id` of up to 128 characters (a longer one is replaced by a fresh id; internal service, reached only from other
 services on a private network — see OBSERVABILITY.md's trust-boundary discussion). Also parses an
 inbound `traceparent` via `@atc-web/atc-service-core`'s `registerRequestContext`, trust-gated on
-`TRUST_PROXY_HOPS` (same boundary): trusted, the caller's trace-id is continued with a fresh span-id;
+`TRUSTED_PROXIES` (same boundary): trusted, the caller's trace-id is continued with a fresh span-id;
 untrusted or malformed, a fresh trace is started. Both `traceId`/`spanId` are logged on every
 request line. The anchor webhook push (when configured) does not carry one either — it posts a
 signed anchor record to an external, operator-configured target, not a request being proxied on

@@ -148,7 +148,8 @@ paths:
         `audit_anchors_written_total`, `audit_anchor_already_anchored_total`, `audit_anchor_exports_total`,
         `audit_anchor_export_failures_total`, `audit_holds_created_total`, `audit_holds_deleted_total`,
         `audit_retention_deleted_total`, `events_publish_total{result}`) is stored in the database and
-        survives restarts.
+        survives restarts. `audit_chain_full_check_age_seconds` is the time since the self-check last read the
+        whole chain (`CHAIN_FULL_CHECK_DAYS`), absent before the first pass.
       x-required-role: read
       x-stack-visibility: operational
       responses:

@@ -45,7 +45,7 @@ npm run typecheck
 - **Idempotent writes.** An optional client `id` (8-128 characters; core's AuditClient sends `aud_<time><random>`) makes retries safe: the same `id` from the same source returns the stored event instead of a duplicate.
 - **Redaction.** Values under keys like `password`, `token`, `authorization`, `cardNumber` are replaced with `[REDACTED]` inside `meta` before hashing and storage (`REDACT_KEYS`).
 - **Retention without gaps.** `RETENTION_DAYS` (and per source `RETENTION_DAYS_BY_SOURCE`) purges only a prefix of the sequence and keeps a checkpoint hash, so the remaining chain still verifies. Legal holds (`/v1/holds`) mark event-time ranges retention never deletes.
-- **Self-check.** Every `CHAIN_CHECK_HOURS` the service verifies what was appended since the last check; a failure makes `/ready` report `degraded` and can post a signed alert.
+- **Self-check.** Every `CHAIN_CHECK_HOURS` the service verifies what was appended since the last check, and every `CHAIN_FULL_CHECK_DAYS` the whole chain; a failure makes `/ready` report `degraded` and can post a signed alert.
 
 ## Boundaries
 
@@ -107,13 +107,14 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md).
 
 All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `AUDIT_API_KEYS` (`id:secret[:role]`, comma separated, secrets ≥ 32 chars; the platform roles `read`, `write`, `readwrite` (default), `admin`, which does everything `readwrite` does; a key without the role gets `403 FORBIDDEN` before the body is validated). `ANCHOR_WEBHOOK_URL` and `WEBHOOK_OUT_URL` must be `https`; `ALLOW_INSECURE_URLS=true` allows `http` for a local install.
 
-`TRUST_PROXY_HOPS` (default `0`) is the number of reverse proxies in front of this service that append to `X-Forwarded-For`; the client address is the entry the outermost of them added, and the socket's own address when the header has fewer entries. Behind atc-gateway that is `1` plus the gateway's own `TRUST_PROXY_HOPS`. The former `TRUST_PROXY` is refused at startup.
+`TRUSTED_PROXIES` (default empty) lists the reverse proxies whose `X-Forwarded-*` headers count: addresses and CIDR ranges, IPv4 and IPv6, comma separated, no host names. From a listed peer the client is the first address in `X-Forwarded-For`, from the right, that is not listed; the forwarding headers of any other peer are ignored and its socket address counts, so the service may be reachable directly and through a proxy. Behind atc-gateway list the address the gateway connects from (`127.0.0.1,::1` on one host, the container's fixed address in a Compose network), nothing in front of it, and never a range clients connect from. An unusable entry, or a leftover `TRUST_PROXY` or `TRUST_PROXY_HOPS`, stops the start.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `AT_SKEW_PAST_MS` | `604800000` (7 days) | How far before receipt a client `at` may lie; older is `400 TIMESTAMP_INVALID`. `0` = unlimited. |
 | `RETENTION_DAYS_BY_SOURCE` | empty | `source:days,...` overriding `RETENTION_DAYS` per source, e.g. `atc-auth:365,atc-payments:3650`. |
 | `CHAIN_CHECK_HOURS` | `24` | Interval of the chain self-check (also run at start); `0` = off, max 720. |
+| `CHAIN_FULL_CHECK_DAYS` | `7` | Once the last pass over the whole chain is this old, the next self-check reads every stored event again, not only the new ones; `0` = never, max 365. |
 | `ALERT_WEBHOOK_URL` | empty | Where a failed self-check posts a signed alert. `https` (http only with `ALLOW_INSECURE_URLS=true`); its host must be in `TARGET_ALLOWED_HOSTS`. |
 | `ALERT_WEBHOOK_SECRET` | empty | HMAC secret (≥ 32 chars) for the alert's `X-Audit-Signature`; required with the URL. |
 | `ALERT_WEBHOOK_TIMEOUT_MS` | `5000` | Alert post budget (address lookup, connect and response together), 500-30 000. |
@@ -219,11 +220,18 @@ Every `CHAIN_CHECK_HOURS` (default 24, and once at start) the service runs `veri
 appended since the last passing check, in `VERIFY_MAX_ROWS` chunks, and confirms that the last row it
 verified still has the same hash; the position is stored in the database (`chain_check`), so a restart
 continues where it stopped. `verify()` also fails when the latest anchor is newer than the head (events
-removed from the end, e.g. after restoring an old snapshot). A failure:
+removed from the end, e.g. after restoring an old snapshot).
+
+That alone would miss an event changed after it was verified. So once the last complete pass is
+`CHAIN_FULL_CHECK_DAYS` old (default 7), the check goes on over every stored event from the oldest one. The
+pass yields to other work every 2 000 rows and keeps its place in the database, so a restart continues it, and
+one that failed fails again until the row is repaired. `audit_chain_full_check_age_seconds` is the time since
+the last complete pass: a change to an old event is noticed at the latest that many days later, or at any
+time with `GET /v1/chain/verify`. A failure:
 
 - turns `/ready` into `200 { status: 'degraded', chain: { ok: false, at, seq } }` until a later check passes;
 - increments `audit_chain_check_failures_total` (and sets `audit_chain_check_ok 0`);
-- posts one alert per failure episode to `ALERT_WEBHOOK_URL` when set:
+- posts one alert per failure episode to `ALERT_WEBHOOK_URL` when set, again after 1, 5, 15 and then every 60 minutes until the receiver answers 2xx:
   `{ type: 'audit.chain_check_failed', service, at, seq, reason }` with
   `X-Audit-Signature: t=<unix seconds>,v2=<hex>`, `v2 = HMAC-SHA256(ALERT_WEBHOOK_SECRET, "<t>.POST\n<path?query>\n<body>")`.
 
@@ -269,7 +277,7 @@ Class-based; dependencies are injected through constructors, `src/application.js
 | `Anchorer` | `src/anchorer.js` | Periodic job: sign and record an anchor over the current head |
 | `AnchorWebhook` | `src/anchor-webhook.js` | Optional best-effort external push of each anchor |
 | `AnchorExport` | `src/anchor-export.js` | Atomic, signed anchor files under `ANCHOR_EXPORT_DIR` |
-| `ChainCheck`, `ChainCheckState` | `src/chain-check.js`, `src/store/chain-check-state.js` | Scheduled incremental chain self-check and its stored position |
+| `ChainCheck`, `ChainCheckState` | `src/chain-check.js`, `src/store/chain-check-state.js` | Scheduled chain self-check (new events, periodically all) and its stored position |
 | `AlertWebhook` | `src/alert-webhook.js` | v2-signed self-check alert to `ALERT_WEBHOOK_URL` |
 | `RetentionPolicy` | `src/retention.js` | Global and per-source retention cutoffs |
 | `HoldStore` | `src/store/hold-store.js` | Legal holds |
@@ -306,7 +314,7 @@ tested for.
 
 Accepts an inbound `X-Request-Id` of up to 128 characters (a longer one is replaced by a fresh id; an internal service, reached only from other
 services) and logs it via Fastify's default request logging. Also parses an inbound `traceparent`,
-trusted only when `TRUST_PROXY_HOPS` is above 0 — the caller's trace-id is continued with a fresh span-id for
+trusted only from one of the `TRUSTED_PROXIES` — the caller's trace-id is continued with a fresh span-id for
 this hop, both logged as `traceId`/`spanId` via `@atc-web/atc-service-core`'s `registerRequestContext`.
 The outbound calls this service can make — `ANCHOR_WEBHOOK_URL` and `ALERT_WEBHOOK_URL`, when
 configured — do not carry a trace header either, since they post a signed anchor record or a signed alert

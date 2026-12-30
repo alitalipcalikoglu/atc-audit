@@ -6,6 +6,7 @@ The service verifies its own chain on a schedule, so a tampered or truncated log
 
 ```bash
 CHAIN_CHECK_HOURS=24                      # 0 = off; also runs once at start
+CHAIN_FULL_CHECK_DAYS=7                   # every event again once the last full pass is this old; 0 = never
 ALERT_WEBHOOK_URL=https://alerts.example.com/hooks/audit?env=prod
 ALERT_WEBHOOK_SECRET=<openssl rand -hex 32>
 ALERT_WEBHOOK_TIMEOUT_MS=5000
@@ -13,6 +14,8 @@ TARGET_ALLOWED_HOSTS=alerts.example.com   # the alert host must be listed
 ```
 
 Each run verifies the events appended since the last passing check (in `VERIFY_MAX_ROWS` chunks) and confirms the last verified row still has the hash it had. The position is stored in the database, so a restart continues where it left off.
+
+An event edited after its first check is found by the pass over the whole chain, which follows the normal check once the last one is `CHAIN_FULL_CHECK_DAYS` old. It yields every 2 000 rows, survives restarts, and `audit_chain_full_check_age_seconds` says how long ago the last one completed. Lower the number of days to hear of a change sooner; a few million rows take minutes of background work.
 
 ## Healthy
 
@@ -32,7 +35,7 @@ curl -s $AUDIT/ready
 
 `/ready` stays `200` (the database works) but says `degraded` until a later check passes. `/metrics` shows `audit_chain_check_failures_total` rising and `audit_chain_check_ok 0`; the log has `chain self-check failed` with the reason.
 
-The alert, once per failure episode:
+The alert, once per failure episode, posted again after 1, 5, 15 and then every 60 minutes until the receiver answers 2xx:
 
 ```http
 POST /hooks/audit?env=prod HTTP/1.1
@@ -67,5 +70,5 @@ function verify(secret, header, method, pathWithQuery, rawBody, toleranceSec = 3
 ## Pitfalls
 
 - An intentional restore of an older snapshot fails the next check by design. Confirm the restore was intended, then compare with your exported anchors ([chain anchors](chain-anchors.md)); `/ready` returns to `ok` once a check passes, which needs the head to grow past the latest anchor again.
-- The alert is best effort: a failed delivery is logged, not retried. Alert on `audit_chain_check_ok == 0` in your monitoring as well.
+- An undelivered alert is logged and repeated while the process runs and the chain still fails; a restart checks again and starts a new episode, so a receiver may see the same failure twice. Alert on `audit_chain_check_ok == 0` in your monitoring as well.
 - `http://` alert URLs work only with `ALLOW_INSECURE_URLS=true` (a local install); private addresses need `TARGET_ALLOW_PRIVATE=true`.

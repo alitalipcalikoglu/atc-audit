@@ -1,6 +1,6 @@
 import { ApiKeyAuth as CoreApiKeyAuth } from '@atc-web/atc-service-core/auth';
 import { EventPublisher } from './events/event-publisher.js';
-import { ConfigError, EnvReader, parseApiKeys, parseTarget, parseTrustProxyHops } from '@atc-web/atc-service-core/config';
+import { ConfigError, EnvReader, parseApiKeys, parseTarget, parseTrustedProxies } from '@atc-web/atc-service-core/config';
 import { NetGuard } from '@atc-web/atc-service-core/http';
 
 /** @typedef {import('./types.js').ApiKey} ApiKey */
@@ -20,7 +20,7 @@ export class Config {
     this.port = v.port;
     this.host = v.host;
     this.logLevel = v.logLevel;
-    this.trustProxyHops = v.trustProxyHops;
+    this.trustedProxies = v.trustedProxies;
     this.tls = v.tls;
     this.bodyLimit = v.bodyLimit;
     this.dbPath = v.dbPath;
@@ -37,6 +37,7 @@ export class Config {
     this.atSkewPastMs = v.atSkewPastMs;
     this.retentionDaysBySource = v.retentionDaysBySource;
     this.chainCheckHours = v.chainCheckHours;
+    this.chainFullCheckDays = v.chainFullCheckDays;
     this.alertWebhook = v.alertWebhook;
     this.anchorExportDir = v.anchorExportDir;
     this.exportMaxRows = v.exportMaxRows;
@@ -99,7 +100,7 @@ export class Config {
       port: r.port('PORT', 3005),
       host: r.optional('HOST') || '0.0.0.0',
       logLevel: r.optional('LOG_LEVEL') || 'info',
-      trustProxyHops: parseTrustProxyHops(r),
+      trustedProxies: parseTrustedProxies(r),
       tls: certPath ? { certPath, keyPath } : null,
       bodyLimit: r.integer('BODY_LIMIT', 1_048_576, { min: 4_096, max: 16_777_216 }),
       dbPath: r.optional('DB_PATH') || './data/audit.db',
@@ -117,6 +118,7 @@ export class Config {
       // How far before receipt a client `at` may lie (default seven days, 0 = unlimited).
       atSkewPastMs: r.integer('AT_SKEW_PAST_MS', Config.AT_SKEW_PAST_MS, { min: 0, max: 31_536_000_000 }),
       chainCheckHours: r.integer('CHAIN_CHECK_HOURS', 24, { min: 0, max: 720 }),
+      chainFullCheckDays: r.integer('CHAIN_FULL_CHECK_DAYS', 7, { min: 0, max: 365 }),
       alertWebhook: Config.#parseAlertWebhook(r, outboundTarget),
       anchorExportDir,
       exportMaxRows: r.integer('EXPORT_MAX_ROWS', 100_000, { min: 100 }),

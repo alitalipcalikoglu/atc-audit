@@ -17,7 +17,7 @@
  * @property {number} port
  * @property {string} host
  * @property {string} logLevel
- * @property {number} trustProxyHops  Reverse proxies in front of this service; 0 = none.
+ * @property {string[]} trustedProxies  Reverse proxies whose forwarding headers count (`TRUSTED_PROXIES`); [] = none.
  * @property {{ certPath: string, keyPath: string }|null} tls
  * @property {number} bodyLimit
  * @property {string} dbPath
@@ -34,6 +34,7 @@
  * @property {number} atSkewPastMs       How far in the past a client `at` may be; 0 = unlimited.
  * @property {Record<string, number>} retentionDaysBySource  Per-source retention overriding `retentionDays`.
  * @property {number} chainCheckHours    Chain self-check interval; 0 = off.
+ * @property {number} chainFullCheckDays Longest time between two self-checks of the whole chain; 0 = only what is new.
  * @property {{ url: string, secret: string, timeoutMs: number, allowHttp: boolean }|null} alertWebhook  Chain self-check alert target; null = off.
  * @property {string|null} anchorExportDir  Where each new anchor is written as a signed JSON file; null = off.
  * @property {number} exportMaxRows

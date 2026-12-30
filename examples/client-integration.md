@@ -100,7 +100,7 @@ process.on('SIGTERM', () => audit.close().finally(() => process.exit(0)));
 ## Guidelines
 
 - Record the outcome you know: `failure` for an attempted action that failed, `denied` when authorisation refused it. Both show up in `topFailures`.
-- Use the end user's `ip`/`userAgent`, not your server's. Behind a proxy set `TRUST_PROXY_HOPS` to the number of proxies in front in your own service so `request.ip` is right.
+- Use the end user's `ip`/`userAgent`, not your server's. Behind a proxy list its address in `TRUSTED_PROXIES` of your own service so `request.ip` is right.
 - Put identifiers in `actor`/`target`, not in `meta`; only the former are indexed.
 - Keep `meta` small and free of secrets; the service redacts common keys, but it is a safety net.
 - Pass your `requestId` so a single request can be reconstructed across services.

@@ -96,7 +96,7 @@ export class Application {
       this.chainCheck = new ChainCheck({
         service: this.service, state: new ChainCheckState(this.db), alert,
         log: app.log.child({ component: 'chain-check' }),
-        options: { intervalMs: config.chainCheckHours * 3_600_000, chunkRows: config.verifyMaxRows },
+        options: { intervalMs: config.chainCheckHours * 3_600_000, chunkRows: config.verifyMaxRows, fullMs: config.chainFullCheckDays * 86_400_000 },
       });
     }
     if (this.anchorSigner) {

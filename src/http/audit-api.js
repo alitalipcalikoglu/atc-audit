@@ -53,11 +53,11 @@ export class AuditApi {
     const { config } = this;
     const app = Fastify({
       ...(config.tls ? { https: { cert: readFileSync(config.tls.certPath), key: readFileSync(config.tls.keyPath), minVersion: 'TLSv1.2' } } : {}),
-      ...requestOptions({ trustProxyHops: config.trustProxyHops, logger: this.logger, logLevel: config.logLevel }),
+      ...requestOptions({ trustedProxies: config.trustedProxies, logger: this.logger, logLevel: config.logLevel }),
       bodyLimit: config.bodyLimit,
       ajv: { customOptions: { removeAdditional: false, coerceTypes: false } },
     });
-    registerRequestContext(app, { trustProxyHops: config.trustProxyHops });
+    registerRequestContext(app, { trustedProxies: config.trustedProxies });
     app.decorateRequest('apiKeyId', '');
     app.decorateRequest('apiKeyRole', 'read');
     app.setErrorHandler(createErrorHandler(AuditError));
@@ -283,6 +283,7 @@ export class AuditApi {
         '# HELP audit_chain_check_ok 1 when the last scheduled chain self-check passed, 0 when it failed, absent before the first.',
         '# TYPE audit_chain_check_ok gauge',
         ...(this.health.chainCheck?.status ? [`audit_chain_check_ok ${this.health.chainCheck.status.ok ? 1 : 0}`] : []),
+        ...(this.health.chainCheck?.fullAt ? [`audit_chain_full_check_age_seconds ${Math.max(0, Math.floor((Date.now() - this.health.chainCheck.fullAt) / 1000))}`] : []),
         ...AuditApi.counterLines(this.service.counters),
         ...(this.publisher?.metricLines() ?? []),
         '# HELP audit_process_uptime_seconds Process uptime.',
