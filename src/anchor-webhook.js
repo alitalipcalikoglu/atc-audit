@@ -1,4 +1,4 @@
-import { DeadlineCall } from './deadline-call.js';
+import { OutboundCall } from '@atc-web/atc-service-core/http';
 
 /** @typedef {import('@atc-web/atc-service-core/http').NetGuard} NetGuard */
 
@@ -32,6 +32,7 @@ export class AnchorWebhook {
    */
   async post(anchor) {
     const body = JSON.stringify({ seq: anchor.seq, hash: anchor.hash, at: new Date(anchor.at).toISOString(), keyId: anchor.key_id, signature: anchor.signature });
-    await DeadlineCall.send(this.guard, this.url, 'POST', { 'content-type': 'application/json', 'user-agent': AnchorWebhook.USER_AGENT }, body, this.timeoutMs, 'anchor destination');
+    const call = new OutboundCall({ timeoutMs: this.timeoutMs, label: 'anchor destination' });
+    await call.send(this.guard, this.url, { headers: { 'content-type': 'application/json', 'user-agent': AnchorWebhook.USER_AGENT }, body });
   }
 }

@@ -3,10 +3,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { EventPublisher } from '@atc-web/atc-service-core/events';
 import { AnchorExport } from '../src/anchor-export.js';
 import { Anchorer } from '../src/anchorer.js';
 import { Database } from '../src/db.js';
-import { EventPublisher } from '../src/events/event-publisher.js';
 import { Counters } from '../src/store/counters.js';
 import { READ_KEY, bearer, buildApp, memoryDb, record, testAnchorSigner } from './helpers.js';
 

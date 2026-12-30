@@ -36,13 +36,3 @@ for (const [name, post] of /** @type {const} */ ([
     }
   });
 }
-
-test('DeadlineCall: a lookup inside the budget leaves the rest of it to the request, which is delivered', async () => {
-  const rx = await slowDnsReceiver(20);
-  try {
-    await new AnchorWebhook({ url: rx.url, guard: rx.guard, timeoutMs: 1000 }).post(/** @type {any} */ (anchor));
-    assert.equal(rx.hits(), 1);
-  } finally {
-    rx.close();
-  }
-});

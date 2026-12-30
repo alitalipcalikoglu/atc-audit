@@ -1,3 +1,4 @@
+import { EventPublisher } from '@atc-web/atc-service-core/events';
 import { readServiceVersion } from '@atc-web/atc-service-core/fastify';
 import { NetGuard } from '@atc-web/atc-service-core/http';
 import { Lifecycle } from '@atc-web/atc-service-core/lifecycle';
@@ -10,7 +11,6 @@ import { Config } from './config.js';
 import { AnchorSigner } from './crypto/anchor-signer.js';
 import { DeniedSpike } from './denied-spike.js';
 import { Database } from './db.js';
-import { EventPublisher } from './events/event-publisher.js';
 import { AuditService } from './domain/audit-service.js';
 import { AuditApi } from './http/audit-api.js';
 import { Maintenance } from './maintenance.js';

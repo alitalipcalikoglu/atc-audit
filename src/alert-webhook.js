@@ -1,5 +1,4 @@
-import { Signer } from '@atc-web/atc-service-core/http';
-import { DeadlineCall } from './deadline-call.js';
+import { OutboundCall, Signer } from '@atc-web/atc-service-core/http';
 
 /** @typedef {import('@atc-web/atc-service-core/http').NetGuard} NetGuard */
 
@@ -36,6 +35,7 @@ export class AlertWebhook {
     const body = JSON.stringify(payload);
     const u = new URL(this.url);
     const signature = Signer.sign(body, Math.floor(now / 1000), [this.secret], { method: 'POST', path: `${u.pathname}${u.search}` });
-    await DeadlineCall.send(this.guard, this.url, 'POST', { 'content-type': 'application/json', 'user-agent': AlertWebhook.USER_AGENT, [AlertWebhook.SIGNATURE_HEADER]: signature }, body, this.timeoutMs, 'alert destination');
+    const call = new OutboundCall({ timeoutMs: this.timeoutMs, label: 'alert destination' });
+    await call.send(this.guard, this.url, { headers: { 'content-type': 'application/json', 'user-agent': AlertWebhook.USER_AGENT, [AlertWebhook.SIGNATURE_HEADER]: signature }, body });
   }
 }

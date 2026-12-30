@@ -29,7 +29,7 @@ export class AuditApi {
    * @param {import('../store/event-store.js').EventStore} deps.events
    * @param {import('../db.js').Database} deps.db
    * @param {import('../crypto/anchor-signer.js').AnchorSigner|null} [deps.anchorSigner]
-   * @param {import('../events/event-publisher.js').EventPublisher} [deps.publisher]
+   * @param {import('@atc-web/atc-service-core/events').EventPublisher} [deps.publisher]
    * @param {import('../types.js').Logger} [deps.logger]
    * @param {string} deps.version
    * @param {{ chainCheck: import('../chain-check.js').ChainCheck|null, anchorer: import('../anchorer.js').Anchorer|null }} [deps.health]

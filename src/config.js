@@ -1,6 +1,6 @@
 import { ApiKeyAuth as CoreApiKeyAuth } from '@atc-web/atc-service-core/auth';
-import { EventPublisher } from './events/event-publisher.js';
 import { ConfigError, EnvReader, parseApiKeys, parseTarget, parseTrustedProxies } from '@atc-web/atc-service-core/config';
+import { WebhookOutClient } from '@atc-web/atc-service-core/events';
 import { NetGuard } from '@atc-web/atc-service-core/http';
 
 /** @typedef {import('./types.js').ApiKey} ApiKey */
@@ -110,7 +110,7 @@ export class Config {
       retentionDays,
       retentionDaysBySource: Config.#parseRetentionBySource(r.optional('RETENTION_DAYS_BY_SOURCE')),
       deniedSpike: { threshold: r.integer('DENIED_SPIKE_THRESHOLD', 20, { min: 0, max: 1_000_000 }), windowMs: r.integer('DENIED_SPIKE_WINDOW_SEC', 60, { min: 5, max: 86_400 }) * 1000 },
-      webhookOut: EventPublisher.parseEnv(r, ConfigError),
+      webhookOut: WebhookOutClient.parseEnv(r),
       maxBatch: r.integer('MAX_BATCH', 500, { min: 1, max: 5_000 }),
       metaMaxBytes: r.integer('META_MAX_BYTES', 8_192, { min: 256, max: 1_048_576 }),
       redactKeys: Config.#parseRedactKeys(r.optional('REDACT_KEYS')),
