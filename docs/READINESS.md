@@ -114,6 +114,10 @@ restart does not reset anything `/metrics` reports (`test/counters.test.js`).
 
 ## Logging
 
+Request lines name the route (`req.url` is its pattern, with generated ids filled in), never the URL: no query string,
+address, search term or token. Error texts lose credentials, path and query of URLs, e-mail addresses and quoted JSON
+input (service-core `LogFields`).
+
 Fastify's default request logging (inbound `X-Request-Id` up to 128 characters, so it already logs whichever
 id the caller — gateway, console, or a peer service — sent), plus `traceId`/`spanId` (see Tracing
 below). Redacts `authorization`. See [OBSERVABILITY.md](../../atc-stack/docs/OBSERVABILITY.md) for the
