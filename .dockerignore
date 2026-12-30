@@ -7,3 +7,4 @@ LICENSE
 ecosystem.config.cjs
 keys
 *.atc-tmp-*
+.git
