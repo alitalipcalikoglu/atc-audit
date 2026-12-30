@@ -1,6 +1,6 @@
 import { ApiKeyAuth as CoreApiKeyAuth } from '@atc-web/atc-service-core/auth';
 import { EventPublisher } from './events/event-publisher.js';
-import { ConfigError, EnvReader, parseApiKeys, parseTarget } from '@atc-web/atc-service-core/config';
+import { ConfigError, EnvReader, parseApiKeys, parseTarget, parseTrustProxyHops } from '@atc-web/atc-service-core/config';
 import { NetGuard } from '@atc-web/atc-service-core/http';
 
 /** @typedef {import('./types.js').ApiKey} ApiKey */
@@ -20,7 +20,7 @@ export class Config {
     this.port = v.port;
     this.host = v.host;
     this.logLevel = v.logLevel;
-    this.trustProxy = v.trustProxy;
+    this.trustProxyHops = v.trustProxyHops;
     this.tls = v.tls;
     this.bodyLimit = v.bodyLimit;
     this.dbPath = v.dbPath;
@@ -99,7 +99,7 @@ export class Config {
       port: r.port('PORT', 3005),
       host: r.optional('HOST') || '0.0.0.0',
       logLevel: r.optional('LOG_LEVEL') || 'info',
-      trustProxy: r.boolean('TRUST_PROXY', false),
+      trustProxyHops: parseTrustProxyHops(r),
       tls: certPath ? { certPath, keyPath } : null,
       bodyLimit: r.integer('BODY_LIMIT', 1_048_576, { min: 4_096, max: 16_777_216 }),
       dbPath: r.optional('DB_PATH') || './data/audit.db',

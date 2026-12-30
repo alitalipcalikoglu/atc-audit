@@ -52,7 +52,7 @@ test('Config: rejects bad input', () => {
   bad({ TLS_CERT_PATH: '/x.pem' }, /must be set together/);
   bad({ PORT: 'abc' }, /must be an integer/);
   bad({ MAX_BATCH: '0' }, /must be >= 1/);
-  bad({ TRUST_PROXY: 'yes' }, /true or false/);
+  bad({ TRUST_PROXY_HOPS: 'yes' }, /integer/);
   bad({ AUDIT_API_KEYS: `atc-audit:${'a'.repeat(40)}` }, /reserved for this service's own events/);
 });
 
@@ -104,4 +104,11 @@ test('Config: anchor export directory', () => {
   assert.equal(Config.fromEnv(testEnv()).anchorExportDir, null);
   assert.equal(Config.fromEnv(testEnv({ ANCHOR_PRIVATE_KEY_PATH: './k.pem', ANCHOR_EXPORT_DIR: './data/anchors' })).anchorExportDir, './data/anchors');
   assert.throws(() => Config.fromEnv(testEnv({ ANCHOR_EXPORT_DIR: './data/anchors' })), /requires ANCHOR_PRIVATE_KEY_PATH/);
+});
+
+test('Config: TRUST_PROXY_HOPS counts the proxies in front, a leftover TRUST_PROXY stops the start', () => {
+  const load = (/** @type {Record<string, string>} */ o) => Config.fromEnv(testEnv(o));
+  assert.equal(load({}).trustProxyHops, 0);
+  assert.equal(load({ TRUST_PROXY_HOPS: '2' }).trustProxyHops, 2);
+  for (const [name, value] of [['TRUST_PROXY', 'true'], ['TRUST_PROXY', 'false'], ['TRUST_PROXY_HOPS', '11'], ['TRUST_PROXY_HOPS', 'true']]) assert.throws(() => load({ [name]: value }), ConfigError);
 });

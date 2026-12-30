@@ -107,6 +107,8 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md).
 
 All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `AUDIT_API_KEYS` (`id:secret[:role]`, comma separated, secrets ≥ 32 chars; the platform roles `read`, `write`, `readwrite` (default), `admin`, which does everything `readwrite` does; a key without the role gets `403 FORBIDDEN` before the body is validated). `ANCHOR_WEBHOOK_URL` and `WEBHOOK_OUT_URL` must be `https`; `ALLOW_INSECURE_URLS=true` allows `http` for a local install.
 
+`TRUST_PROXY_HOPS` (default `0`) is the number of reverse proxies in front of this service that append to `X-Forwarded-For`; the client address is the entry the outermost of them added, and the socket's own address when the header has fewer entries. Behind atc-gateway that is `1` plus the gateway's own `TRUST_PROXY_HOPS`. The former `TRUST_PROXY` is refused at startup.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `AT_SKEW_PAST_MS` | `604800000` (7 days) | How far before receipt a client `at` may lie; older is `400 TIMESTAMP_INVALID`. `0` = unlimited. |
@@ -126,7 +128,7 @@ Shutdown budget: the force-exit budget is 10 000 (request drain) + `ANCHOR_WEBHO
 - Hash chain over all stored fields with canonical JSON; verification detects modification, deletion and reordering. The chain has a single writer (one process per database).
 - CSV export neutralises formula injection; exports and lists run under the read role only.
 - Redaction is a safety net for accidental secrets in `meta`, not a substitute for not sending them. Meta nested deeper than 16 levels is refused with `400 INVALID_EVENT` while redaction is on (64 with it off), never stored half-redacted.
-- Outbound calls (`ANCHOR_WEBHOOK_URL`, `ALERT_WEBHOOK_URL`) go through the SSRF guard: `https`, public addresses unless `TARGET_ALLOW_PRIVATE`, the alert host must be allowlisted. Each post is bounded by its timeout from the address lookup on, so a hanging DNS resolver cannot hold it (or shutdown) past the budget.
+- Outbound calls (`ANCHOR_WEBHOOK_URL`, `ALERT_WEBHOOK_URL`) go through the SSRF guard: `https`, public addresses unless `TARGET_ALLOW_PRIVATE` (link-local and cloud metadata addresses are refused in every case), the alert host must be allowlisted. Each post is bounded by its timeout from the address lookup on, so a hanging DNS resolver cannot hold it (or shutdown) past the budget.
 - Container runs as the unprivileged `node` user.
 
 ## Chain anchors
@@ -304,7 +306,7 @@ tested for.
 
 Accepts an inbound `X-Request-Id` of up to 128 characters (a longer one is replaced by a fresh id; an internal service, reached only from other
 services) and logs it via Fastify's default request logging. Also parses an inbound `traceparent`,
-trusted only when `TRUST_PROXY=true` — the caller's trace-id is continued with a fresh span-id for
+trusted only when `TRUST_PROXY_HOPS` is above 0 — the caller's trace-id is continued with a fresh span-id for
 this hop, both logged as `traceId`/`spanId` via `@atc-web/atc-service-core`'s `registerRequestContext`.
 The outbound calls this service can make — `ANCHOR_WEBHOOK_URL` and `ALERT_WEBHOOK_URL`, when
 configured — do not carry a trace header either, since they post a signed anchor record or a signed alert
