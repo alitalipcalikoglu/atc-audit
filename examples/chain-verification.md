@@ -68,4 +68,4 @@ export function hashOf(prevHash, e) {
 }
 ```
 
-Feed an NDJSON export line by line: `hashOf(prev, e) === e.hash` and `e.prevHash === prev` must hold for every row. Note that `actor`/`target` in the export omit `name` when it is null, which matches the stored payload. Events that `verify` lists under `exceptions` do not match here: for `nul_text`, put the full values from `text` in first; for `acknowledged`, the original text is lost, so go on with `e.hash`.
+Feed an NDJSON export line by line: `hashOf(prev, e) === e.hash` and `e.prevHash === prev` must hold for every row. Note that `actor`/`target` in the export omit `name` when it is null, which matches the stored payload. Events that `verify` lists under `exceptions` do not match here: for `proven`, put the values from `text` in first; for `acknowledged`, the original text is lost, so go on with `e.hash`.

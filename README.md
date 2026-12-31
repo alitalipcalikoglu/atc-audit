@@ -69,7 +69,7 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | GET | `/v1/events/export` | read | Same filters, oldest first by `seq` (`order=at` for event time), streamed as `format=ndjson` (default) or `csv`, capped by `EXPORT_MAX_ROWS`; the `X-Next-Cursor` trailer continues it with `cursor` (see "Export continuation"). |
 | GET | `/v1/chain/head` | read | `{ seq, hash }` of the newest event. |
 | GET | `/v1/chain/verify` | read | Recompute the chain over `fromSeq..toSeq` (default all, ≤ `VERIFY_MAX_ROWS`); also checks any anchor in range, if anchors are configured. |
-| POST | `/v1/chain/acknowledgements` | admin | `{ seq, reason }`: acknowledge an event an older version could not store as it hashed it; see "Text that broke the chain". `201`. |
+| POST | `/v1/chain/acknowledgements` | admin | `{ seq, reason }`: accept an event an older version could not store as it hashed it and whose original cannot be proven, signed with the anchor key; see "Text that broke the chain". `201`. |
 | GET | `/v1/chain/anchors` | read | Anchors, newest first (`limit` ≤ 200, `cursor`; `{ items, nextCursor }`). |
 | GET | `/v1/chain/anchors/latest` | read | Most recent anchor; `404` if none written yet. |
 | GET | `/.well-known/audit-anchor-key` | none | `{ current, previous: [...] }`: the current Ed25519 public key and every rotated-out one still accepted, PEM — verify an anchor with no database and no private key. `404` when anchors are not configured. |
@@ -160,9 +160,9 @@ nor its private key — `AnchorSigner.fromPublicFiles` in this repo is exactly t
 `ANCHOR_PRIVATE_KEY_PATH` at the new key and restart. That file holds one PEM block per rotated-out key,
 as many as you need; it may hold Ed25519 public keys only, anything else stops the start. New anchors sign
 with the new key; old anchors keep verifying as long as the key that signed them is in the file. Append,
-do not replace: anchors are never deleted, not even by retention, though verification only reads those of
-stored events, so a key can go once `RETENTION_DAYS` (the longest one, holds included) has passed since its
-rotation. Dropping it earlier makes every stored anchor it signed fail verification by this service
+do not replace. Verification reads the anchors and acknowledgements of stored events, so a key can go once
+every event received before its rotation has been purged by retention (longer source windows and holds
+included). Dropping it earlier makes every stored anchor it signed fail verification by this service
 ("unrecognised key", also in the self-check), though the signatures themselves remain valid against the old
 public key file if you kept a copy.
 
@@ -244,25 +244,30 @@ See [examples/chain-self-check.md](examples/chain-self-check.md).
 
 ## Text that broke the chain
 
-Versions before 1.50 accepted a NUL and half a surrogate pair in ids, names, `userAgent` and `requestId`. The
-hash covered the text as received, but SQLite reads such text back differently, so verification failed at
-that event and never looked past it. What the upgrade does about events already stored:
+Versions before 1.50 accepted a NUL and half a surrogate pair in actor and target ids and names, `userAgent`
+and `requestId`. The hash covered the text as received, but SQLite reads such text back differently, so
+verification failed at that event and never looked past it. Verification now tells three cases apart:
 
-- **NUL.** The stored bytes are complete, only a plain read ends at the NUL. Verification checks them against
-  the hash, so the event is proven intact and nothing has to be done.
-- **Half a surrogate pair.** U+FFFD was stored in its place and the original is lost, so the event cannot be
-  proven intact. After comparing it with the caller's own records, an `admin` key acknowledges it with
+- **Proven** (`exceptions`, kind `proven`). A text with a NUL is stored whole, only a plain read ends early.
+  Half a surrogate pair was stored as U+FFFD, and the original is one of 2 048 characters: the service puts
+  each back until the event gives its hash. A match proves the event unchanged; the entry shows the original
+  `text`. One lost character is always found, several when they are the same one, among up to 8 U+FFFD. This
+  needs no key and nobody has to do anything.
+- **Acknowledged** (`exceptions`, kind `acknowledged`). With several different lost characters nothing can be
+  proven. After comparing the event with the caller's own records, an `admin` key accepts it with
   `POST /v1/chain/acknowledgements { seq, reason }`.
+- **Broken** (`ok: false`, `firstBroken`). Everything else.
 
-Both are listed under `exceptions` by every `GET /v1/chain/verify` that covers them. An acknowledgement
-hides nothing: it is an event in the chain itself (`atc-audit.chain.acknowledge`) with the key, the reason and
-the hash of the content accepted, so a later change of that event, or of the acknowledgement, fails
-verification again, and an event is acknowledged only once. It is refused with `409 NOT_ACKNOWLEDGEABLE` for
-anything the defect cannot explain: an event without U+FFFD, one received after the upgrade, one whose
-neighbours were changed or removed. Treat those as tampering. Stored events are never rewritten.
-Someone who can write the database file could append an acknowledgement as they could append any event; it
-would show up in `exceptions` like every other, which is why an unexpected entry there deserves the same
-attention as a failure. See [examples/chain-recovery.md](examples/chain-recovery.md).
+An acknowledgement is an event in the chain (`atc-audit.chain.acknowledge`) signed with the anchor key over
+`{ type, seq, eventHash, contentHash, at, by, reason }`, so it needs `ANCHOR_PRIVATE_KEY_PATH`; without an anchor
+key such an event stays broken. Every verification checks the signature again, and the limits too: the event
+was received before the upgrade and holds at least two U+FFFD in one of the columns named above (with one, a
+failed search means that the content was changed). The hash chain has no key, so whoever can write the
+database file could append an unsigned acknowledgement, or copy a signature from another event: neither counts.
+A later change of an acknowledged event fails again, an event is acknowledged once, and it stays listed by
+every verification that covers it. Whoever holds the anchor key can sign acknowledgements as they can sign
+anchors. A rotated-out key must stay in `ANCHOR_PREVIOUS_PUBLIC_KEY_PATH` as long as an event acknowledged
+with it is stored. Stored events are never rewritten. See [examples/chain-recovery.md](examples/chain-recovery.md).
 
 ## Anchor export
 
@@ -293,6 +298,7 @@ Class-based; dependencies are injected through constructors, `src/application.js
 | `Config` | `src/config.js` | Validated environment, key roles, redaction list |
 | `Database` | `src/db.js` | SQLite connection, migrations, transactions |
 | `Canonical`, `HashChain` | `src/chain.js` | Deterministic JSON and chain hashing/verification |
+| `LostText` | `src/lost-text.js` | Search for the half surrogate pair SQLite replaced with U+FFFD |
 | `Redactor` | `src/redactor.js` | Sensitive-key replacement in metadata |
 | `EventStore`, `FilterSql` | `src/store/event-store.js` | Append, query, iterate, purge with checkpoints, aggregates |
 | `AuditService` | `src/domain/audit-service.js` | Normalisation, ingest, listing, verification, stats |
@@ -300,7 +306,7 @@ Class-based; dependencies are injected through constructors, `src/application.js
 | `AuditError` | `src/domain/errors.js` | Error codes and HTTP statuses |
 | `AuditApi`, `ApiKeyAuth`, `Schemas`, `Views`, `Exporter` | `src/http/` | Fastify routes, roles, shapes, streaming export |
 | `Maintenance` | `src/maintenance.js` | Hourly retention purge |
-| `AnchorSigner` | `src/crypto/anchor-signer.js` | Ed25519 sign/verify for chain anchors, key rotation |
+| `AnchorSigner` | `src/crypto/anchor-signer.js` | Ed25519 sign/verify for chain anchors and acknowledgements, key rotation |
 | `Anchorer` | `src/anchorer.js` | Periodic job: sign and record an anchor over the current head |
 | `AnchorWebhook` | `src/anchor-webhook.js` | Optional best-effort external push of each anchor |
 | `AnchorExport` | `src/anchor-export.js` | Atomic, signed anchor files under `ANCHOR_EXPORT_DIR` |
@@ -324,7 +330,7 @@ against itself; there is nowhere else to forward to. Every other service in the 
 authenticates with a `write`-role key from `AUDIT_API_KEYS` and posts its own write and security
 events here. Its own operator writes (legal holds) are appended to its own chain under source
 `atc-audit`: `atc-audit.hold.create`, `atc-audit.hold.delete` (meta: `holdSource`, `from`, `to`; never the
-reason) and `atc-audit.chain.acknowledge` (meta: `seq`, `eventHash`, `contentHash`, `reason`). See [examples/audit-events.md](examples/audit-events.md).
+reason) and `atc-audit.chain.acknowledge` (meta: `seq`, `eventHash`, `contentHash`, `reason`, `keyId`, `signature`). See [examples/audit-events.md](examples/audit-events.md).
 
 ## Events
 

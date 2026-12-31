@@ -2,6 +2,7 @@ import { Ids } from '@atc-web/atc-service-core/ids';
 import { Cursor } from '@atc-web/atc-service-core/pagination';
 import { isIP } from 'node:net';
 import { Canonical, HashChain } from '../chain.js';
+import { LostText } from '../lost-text.js';
 import { Counters } from '../store/counters.js';
 import { EventStore } from '../store/event-store.js';
 import { AuditError } from './errors.js';
@@ -28,6 +29,10 @@ export class AuditService {
   static SELF_SOURCE = 'atc-audit';
   /** Action of the event that acknowledges a broken row; see {@link acknowledge}. */
   static ACKNOWLEDGE = 'atc-audit.chain.acknowledge';
+  /** Acknowledgements looked at per event; only one can be genuine. */
+  static MAX_ACKNOWLEDGEMENTS = 100;
+  /** Results of {@link LostText.search} kept in memory. */
+  static MAX_PROOFS = 10_000;
   /** What SQLite does not give back as written: a NUL (the text ends there) and half a surrogate pair (stored as U+FFFD). */
   static UNSTORABLE = /[\0\p{Surrogate}]/u;
 
@@ -255,8 +260,10 @@ export class AuditService {
   }
 
   /**
-   * A row that does not hash as read, or whose text may not read back as stored. It stands when its
-   * stored bytes give its hash, or when an operator acknowledged exactly the content it has now.
+   * A row that does not hash as read, or whose text may not read back as stored. `proven`: its stored
+   * bytes, or those with the one character SQLite replaced put back, give its hash, so nothing in it was
+   * changed. `acknowledged`: that cannot be shown, and an administrator accepted exactly the content it
+   * has now, signed with an anchor key. Nothing the database alone says makes a row stand.
    * @param {EventRow & { nul?: number }} row
    * @returns {{ stands: boolean, exception?: import('../types.js').ChainException }}
    */
@@ -264,39 +271,83 @@ export class AuditService {
     const exact = this.events.exact(row);
     if (exact === null) return { stands: false };
     const contentHash = HashChain.hash(row.prev_hash, exact);
-    if (contentHash === row.hash) {
-      if (!row.nul) return { stands: true };
-      const text = Object.fromEntries(EventStore.TEXT.filter((c) => String(exact[c]).includes('\0')).map((c) => [c, String(exact[c])]));
-      return { stands: true, exception: { seq: row.seq, id: row.id, kind: 'nul_text', text } };
-    }
-    const ack = this.#acknowledgement(row);
-    if (!ack || ack.meta.eventHash !== row.hash || ack.meta.contentHash !== contentHash) return { stands: false };
-    return { stands: true, exception: AuditService.#acknowledged(row, ack.row) };
+    if (contentHash === row.hash && !row.nul) return { stands: true };
+    const text = this.#originalText(exact, contentHash);
+    if (text) return { stands: true, exception: { seq: row.seq, id: row.id, kind: 'proven', text } };
+    if (this.#unacknowledgeable(exact) !== null) return { stands: false };
+    const ack = this.#acknowledgements(row).find((a) => a.contentHash === contentHash);
+    return ack ? { stands: true, exception: ack.exception } : { stands: false };
   }
 
   /**
-   * The event that acknowledges a row, unless it was itself changed after it was appended.
+   * What the row's text was when it was hashed, in the columns a plain read gets wrong; null when nothing
+   * proves it. Remembered by both hashes, because a search hashes thousands of candidates.
+   * @param {EventRow} exact @param {string} contentHash
+   */
+  #originalText(exact, contentHash) {
+    const key = `${exact.hash}:${contentHash}`;
+    const known = this.#proofs.get(key);
+    if (known !== undefined) return known;
+    const lost = contentHash === exact.hash ? {} : LostText.search(exact);
+    const text = lost && Object.fromEntries(EventStore.TEXT.filter((c) => c in lost || String(exact[c]).includes('\0')).map((c) => [c, lost[c] ?? String(exact[c])]));
+    if (this.#proofs.size >= AuditService.MAX_PROOFS) this.#proofs.clear();
+    this.#proofs.set(key, text);
+    return text;
+  }
+
+  /** @type {Map<string, Record<string, string>|null>} */
+  #proofs = new Map();
+
+  /**
+   * Why no acknowledgement can count for a row whose hash is not proven, or null when one can.
+   * @param {EventRow} exact
+   */
+  #unacknowledgeable(exact) {
+    if (exact.seq > this.events.uncheckedTextUntil()) return 'was received after text that cannot be stored was refused, so its content was changed';
+    const lost = LostText.count(exact);
+    if (lost === 0) return 'holds no replaced character where one can come from, so its content was changed';
+    if (lost === 1) return 'holds one replaced character and no original gives its hash, so its content was changed';
+    return null;
+  }
+
+  /**
+   * The acknowledgements of a row that an anchor key signed for this very event.
    * @param {EventRow} row
    */
-  #acknowledgement(row) {
-    const ack = this.events.firstAbout({ type: 'event', id: row.id }, AuditService.SELF_SOURCE, AuditService.ACKNOWLEDGE);
-    if (!ack || ack.seq <= row.seq || HashChain.hash(ack.prev_hash, ack) !== ack.hash) return null;
-    return { row: ack, meta: /** @type {{ eventHash: string, contentHash: string }} */ (JSON.parse(/** @type {string} */ (ack.meta))) };
+  #acknowledgements(row) {
+    const signer = this.anchorSigner;
+    if (!signer) return [];
+    return this.events.about({ type: 'event', id: row.id }, AuditService.SELF_SOURCE, AuditService.ACKNOWLEDGE, AuditService.MAX_ACKNOWLEDGEMENTS).flatMap((a) => {
+      /** @type {{ contentHash: string, reason: string, keyId: string, signature: string }} */
+      let meta;
+      try { meta = JSON.parse(String(a.meta)); } catch { return []; }
+      const { contentHash, reason, keyId, signature } = meta ?? {};
+      if (![contentHash, reason, keyId, signature, a.actor_id].every((v) => typeof v === 'string')) return [];
+      const by = String(a.actor_id);
+      const signed = AuditService.#acknowledgementBytes({ seq: row.seq, eventHash: row.hash, contentHash, at: a.at, by, reason });
+      if (!signer.verifyBytes(signed, { keyId, signature }).ok) return [];
+      return [{ contentHash, exception: AuditService.#acknowledged(row, a, by, reason) }];
+    });
   }
 
-  /** @param {EventRow} row @param {EventRow} ack @returns {import('../types.js').ChainException} */
-  static #acknowledged(row, ack) {
-    const { reason } = /** @type {{ reason: string }} */ (JSON.parse(/** @type {string} */ (ack.meta)));
-    return { seq: row.seq, id: row.id, kind: 'acknowledged', eventId: ack.id, by: /** @type {string} */ (ack.actor_id), at: new Date(ack.at).toISOString(), reason };
+  /** What the anchor key signs; `type` keeps it apart from an anchor. @param {{ seq: number, eventHash: string, contentHash: string, at: number, by: string, reason: string }} a */
+  static #acknowledgementBytes(a) {
+    return Buffer.from(Canonical.stringify({ type: AuditService.ACKNOWLEDGE, seq: a.seq, eventHash: a.eventHash, contentHash: a.contentHash, at: a.at, by: a.by, reason: a.reason }), 'utf8');
+  }
+
+  /** @param {EventRow} row @param {EventRow} ack @param {string} by @param {string} reason @returns {import('../types.js').ChainException} */
+  static #acknowledged(row, ack, by, reason) {
+    return { seq: row.seq, id: row.id, kind: 'acknowledged', eventId: ack.id, by, at: new Date(ack.at).toISOString(), reason };
   }
 
   /**
-   * Recovery for a chain an older version broke itself: it hashed half a surrogate pair, which SQLite
-   * stores as U+FFFD, so the event can never give its hash again. The acknowledgement is an event in the
-   * chain (`atc-audit.chain.acknowledge`) naming the row, its hash and the hash of what it holds now;
-   * nothing stored is changed. {@link verify} then goes on past the row and lists it under `exceptions`
-   * every time, and any later change of the row fails again. Refused for whatever that defect cannot
-   * have caused: a moved or missing row, one without U+FFFD, one received since ingest refuses such text.
+   * Recovery for an event an older version broke itself and whose original text cannot be proven: it
+   * hashed several different halves of surrogate pairs, which SQLite stores as U+FFFD. The acknowledgement
+   * is an event in the chain (`atc-audit.chain.acknowledge`) signed with the anchor key over the row's
+   * place, its hash, the hash of what it holds now, the time, the key id and the reason; nothing stored is
+   * changed. {@link verify} checks the signature and these limits every time, goes on past the row and
+   * lists it under `exceptions`; any later change of the row fails again. Refused for whatever that defect
+   * cannot have caused.
    * @param {{ seq: number, reason: string }} input
    * @param {string} keyId
    * @param {number} [now]
@@ -313,13 +364,16 @@ export class AuditService {
       const exact = this.events.exact(row);
       if (exact === null) throw refuse('holds text this service cannot have written');
       const contentHash = HashChain.hash(row.prev_hash, exact);
-      if (contentHash === row.hash) throw refuse('matches its hash, there is nothing to acknowledge');
-      if (seq > this.events.uncheckedTextUntil()) throw refuse('was received after such text was refused, so its content was changed');
-      if (!EventStore.TEXT.some((c) => String(exact[c]).includes('\uFFFD'))) throw refuse('holds no replaced character, so its content was changed');
-      if (this.events.firstAbout({ type: 'event', id: row.id }, AuditService.SELF_SOURCE, AuditService.ACKNOWLEDGE)) throw refuse('was acknowledged before; an event is acknowledged once');
-      const ack = this.#selfEvent(AuditService.ACKNOWLEDGE, keyId, { type: 'event', id: row.id }, { seq, eventHash: row.hash, contentHash, reason }, now);
+      if (this.#originalText(exact, contentHash)) throw refuse('is proven by its hash, there is nothing to acknowledge');
+      const why = this.#unacknowledgeable(exact);
+      if (why !== null) throw refuse(why);
+      const signer = this.anchorSigner;
+      if (!signer?.privateKey) throw refuse('needs a signed acknowledgement, and no anchor key is configured (ANCHOR_PRIVATE_KEY_PATH)');
+      if (this.#acknowledgements(row).length > 0) throw refuse('was acknowledged before; an event is acknowledged once');
+      const signature = signer.signBytes(AuditService.#acknowledgementBytes({ seq, eventHash: row.hash, contentHash, at: now, by: keyId, reason }));
+      const ack = this.#selfEvent(AuditService.ACKNOWLEDGE, keyId, { type: 'event', id: row.id }, { seq, eventHash: row.hash, contentHash, reason, keyId: signer.keyId, signature }, now);
       this.counters.add('breaks_acknowledged');
-      return AuditService.#acknowledged(row, ack);
+      return AuditService.#acknowledged(row, ack, keyId, reason);
     });
   }
 

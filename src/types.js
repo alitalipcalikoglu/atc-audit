@@ -146,13 +146,14 @@
 
 /**
  * An event `verify()` accepts although it does not hash as a plain read returns it.
- * `nul_text`: some text holds a NUL, which cuts a read short; the stored bytes give the hash, so the
- * event is intact, and `text` has those columns in full. `acknowledged`: the stored content does not
- * give the hash, and an administrator recorded that (event `eventId`).
+ * `proven`: SQLite does not give some text back as it was hashed (a NUL cuts a read short, U+FFFD stands
+ * for half a surrogate pair), and `text` has those columns as they were: with them the event gives its
+ * hash, so it is unchanged. `acknowledged`: that cannot be shown, and an administrator accepted the
+ * content, signed with the anchor key (event `eventId`).
  * @typedef {object} ChainException
  * @property {number} seq
  * @property {string} id
- * @property {'nul_text'|'acknowledged'} kind
+ * @property {'proven'|'acknowledged'} kind
  * @property {Record<string, string>} [text]
  * @property {string} [eventId]
  * @property {string} [by]      API key id.

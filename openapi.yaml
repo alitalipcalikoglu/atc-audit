@@ -529,14 +529,17 @@ paths:
     post:
       operationId: atc-audit.chain.acknowledge
       tags: [chain]
-      summary: Acknowledge an event whose text an older version could not store as it was hashed.
+      summary: Accept an event whose text an older version could not store as it was hashed.
       description: >-
-        Older versions accepted half a surrogate pair in a name, id, `userAgent` or `requestId`; SQLite
-        stores U+FFFD instead, so such an event never gives its hash again. The acknowledgement is an
-        event in the chain (`atc-audit.chain.acknowledge`, actor the key id) with the hash of what the
-        event holds now; nothing stored is changed. Verification then goes on past the event and lists it
-        in `exceptions`; any later change of it fails again. An event is acknowledged once, and only when
-        this defect can explain it. The chain self-check runs again right away.
+        Older versions accepted half a surrogate pair in actor and target ids and names, `userAgent` and
+        `requestId`; SQLite stores U+FFFD instead. Verification finds the original when one character (or
+        the same one several times) was lost, and such an event needs no acknowledgement. For the others
+        this appends an event to the chain (`atc-audit.chain.acknowledge`, actor the key id), signed with
+        the anchor key over the event's seq and hash, the hash of what it holds now, the time, the key id and
+        the reason; nothing stored is changed. Verification checks that signature every time, goes on past
+        the event and lists it in `exceptions`; any later change of it fails again. An event is acknowledged
+        once, only when this defect can explain it, and only with `ANCHOR_PRIVATE_KEY_PATH` configured. The
+        chain self-check runs again right away.
       x-required-role: admin
       requestBody:
         required: true
@@ -570,8 +573,8 @@ paths:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
         '409':
           description: >-
-            `NOT_ACKNOWLEDGEABLE`: the event matches its hash, was acknowledged before, or the defect
-            cannot explain the mismatch (treat it as tampering).
+            `NOT_ACKNOWLEDGEABLE`: the event is intact or proven, was acknowledged before, no anchor key is
+            configured, or the defect cannot explain the mismatch (treat that as tampering).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }
@@ -1265,15 +1268,15 @@ components:
         id: { $ref: '#/components/schemas/EventId' }
         kind:
           type: string
-          enum: [nul_text, acknowledged]
+          enum: [proven, acknowledged]
           description: >-
-            `nul_text`: some text holds a NUL and reads short, but the stored bytes give the hash, so the
-            event is intact. `acknowledged`: the content does not give the hash and an administrator
-            recorded that.
+            `proven`: some text does not read back as it was hashed, but with the original found again the
+            event gives its hash, so it is unchanged. `acknowledged`: that cannot be shown, and an
+            administrator accepted the content, signed with the anchor key.
         text:
           type: object
           additionalProperties: { type: string }
-          description: '`nul_text` only: the affected columns in full.'
+          description: '`proven` only: the affected columns as they were hashed.'
         eventId: { $ref: '#/components/schemas/EventId' }
         by: { type: string, description: '`acknowledged` only: the id of the key that acknowledged it.' }
         at: { type: string, format: date-time }

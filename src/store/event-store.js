@@ -64,7 +64,7 @@ export class EventStore {
       byId: db.prepare(`SELECT ${C} FROM events WHERE id = ?`),
       bySeq: db.prepare(`SELECT ${C} FROM events WHERE seq = ?`),
       bytesOf: db.prepare(`SELECT ${EventStore.TEXT.map((c) => `CAST(${c} AS BLOB) AS ${c}`).join(', ')} FROM events WHERE seq = ?`),
-      firstAbout: db.prepare(`SELECT ${C} FROM events WHERE target_type = ? AND target_id = ? AND source = ? AND action = ? ORDER BY seq ASC LIMIT 1`),
+      about: db.prepare(`SELECT ${C} FROM events WHERE target_type = ? AND target_id = ? AND source = ? AND action = ? ORDER BY seq ASC LIMIT ?`),
       uncheckedTextUntil: db.prepare(`SELECT until_seq AS seq FROM unchecked_text WHERE id = 1`),
       range: db.prepare(`SELECT ${C}, instr(CAST(concat_ws('', ${EventStore.TEXT.join(', ')}) AS BLOB), x'00') AS nul FROM events WHERE seq >= ? AND seq <= ? ORDER BY seq ASC LIMIT ?`),
       minSeq: db.prepare(`SELECT MIN(seq) AS seq FROM events`),
@@ -162,11 +162,12 @@ export class EventStore {
   }
 
   /**
-   * The first event of one source and action about a target.
-   * @param {{ type: string, id: string }} target @param {string} source @param {string} action
+   * The oldest events of one source and action about a target.
+   * @param {{ type: string, id: string }} target @param {string} source @param {string} action @param {number} limit
+   * @returns {EventRow[]}
    */
-  firstAbout(target, source, action) {
-    return /** @type {EventRow|undefined} */ (this.stmt.firstAbout.get(target.type, target.id, source, action));
+  about(target, source, action, limit) {
+    return /** @type {EventRow[]} */ (this.stmt.about.all(target.type, target.id, source, action, limit));
   }
 
   /** Last seq stored before ingest refused text that does not read back as written; 0 = none. */

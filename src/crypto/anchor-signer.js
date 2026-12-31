@@ -48,8 +48,13 @@ export class AnchorSigner {
    * @returns {string} base64url signature
    */
   sign(anchor) {
+    return this.signBytes(AnchorSigner.payload(anchor));
+  }
+
+  /** @param {Buffer} bytes @returns {string} base64url signature with the current key */
+  signBytes(bytes) {
     if (!this.privateKey) throw new Error('AnchorSigner: no private key configured, cannot sign');
-    return sign(null, AnchorSigner.payload(anchor), this.privateKey).toString('base64url');
+    return sign(null, bytes, this.privateKey).toString('base64url');
   }
 
   /**
@@ -60,11 +65,16 @@ export class AnchorSigner {
    * @returns {{ ok: boolean, reason: string|null }}
    */
   verify(anchor) {
-    const key = this.keys.get(anchor.keyId);
-    if (!key) return { ok: false, reason: `signed by an unrecognised key "${anchor.keyId}"` };
+    return this.verifyBytes(AnchorSigner.payload(anchor), anchor);
+  }
+
+  /** @param {Buffer} bytes @param {{ keyId: string, signature: string }} by @returns {{ ok: boolean, reason: string|null }} */
+  verifyBytes(bytes, { keyId, signature }) {
+    const key = this.keys.get(keyId);
+    if (!key) return { ok: false, reason: `signed by an unrecognised key "${keyId}"` };
     let ok;
     try {
-      ok = verify(null, AnchorSigner.payload(anchor), key, Buffer.from(anchor.signature, 'base64url'));
+      ok = verify(null, bytes, key, Buffer.from(signature, 'base64url'));
     } catch {
       ok = false;
     }

@@ -15,7 +15,7 @@ Scenario-driven walkthroughs of every feature. Requests to `/v1/*` need `Authori
 | [Retention](retention.md) | How old events are removed without breaking verification; per-source windows |
 | [Legal holds](legal-holds.md) | Keeping an event-time range from retention, listing and releasing holds |
 | [Chain self-check](chain-self-check.md) | Scheduled verification, `/ready` degraded, the signed alert webhook |
-| [Chain recovery](chain-recovery.md) | Events with text an older version could not store faithfully: what verifies by itself, what an admin acknowledges |
+| [Chain recovery](chain-recovery.md) | Events with text an older version could not store faithfully: what is proven unchanged by itself, what an admin acknowledges with a signature |
 | [Audit events](audit-events.md) | What this service records about its own operator actions |
 | [Client integration](client-integration.md) | A small Node.js client with buffering, batching and retry |
 | [Events](events.md) | `ops.audit.denied_spike` through atc-webhook-out |

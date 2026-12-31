@@ -163,6 +163,13 @@ compromised host, and not (by itself) proof to a third party unless that third p
 anchor through a channel `ANCHOR_WEBHOOK_URL` and this operator do not both control — see README.md's
 "External anchoring" for exactly what that option does and does not give you.
 
+**Acknowledgements:** an event an older version stored with several different replaced characters cannot be
+proven unchanged (README.md, "Text that broke the chain"). An administrator can accept it, signed with the
+anchor key over its seq, hash, content hash, time, key id and reason; `verify()` checks the signature and the
+eligibility limits every time. The hash chain has no key, so nothing that is only in the database turns a
+content mismatch into an accepted one, and without an anchor key such an event stays broken. A holder of the
+anchor key can sign acknowledgements, which is the same trust as for anchors.
+
 ## Scaling model
 
 **B — single-node stateful.** One process owns the SQLite file. The append path (`BEGIN IMMEDIATE`
