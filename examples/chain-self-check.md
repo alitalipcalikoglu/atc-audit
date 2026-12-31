@@ -69,6 +69,7 @@ function verify(secret, header, method, pathWithQuery, rawBody, toleranceSec = 3
 
 ## Pitfalls
 
+- After an upgrade from a version before 1.50, a `hash mismatch` can come from text that version could not store faithfully instead of tampering: see [chain recovery](chain-recovery.md).
 - An intentional restore of an older snapshot fails the next check by design. Confirm the restore was intended, then compare with your exported anchors ([chain anchors](chain-anchors.md)); `/ready` returns to `ok` once a check passes, which needs the head to grow past the latest anchor again.
 - An undelivered alert is logged and repeated while the process runs and the chain still fails; a restart checks again and starts a new episode, so a receiver may see the same failure twice. Alert on `audit_chain_check_ok == 0` in your monitoring as well.
 - `http://` alert URLs work only with `ALLOW_INSECURE_URLS=true` (a local install); private addresses need `TARGET_ALLOW_PRIVATE=true`.

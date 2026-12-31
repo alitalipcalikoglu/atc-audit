@@ -3,9 +3,9 @@ import { Cursor } from '@atc-web/atc-service-core/pagination';
 import { isIP } from 'node:net';
 import { Canonical, HashChain } from '../chain.js';
 import { Counters } from '../store/counters.js';
+import { EventStore } from '../store/event-store.js';
 import { AuditError } from './errors.js';
 
-/** @typedef {import('../store/event-store.js').EventStore} EventStore */
 /** @typedef {import('../redactor.js').Redactor} Redactor */
 /** @typedef {import('../types.js').EventInput} EventInput */
 /** @typedef {import('../types.js').EventRecord} EventRecord */
@@ -26,6 +26,10 @@ import { AuditError } from './errors.js';
 export class AuditService {
   /** Source of the events this service records about its own operator actions (legal holds); `Config` refuses a caller key with this id. */
   static SELF_SOURCE = 'atc-audit';
+  /** Action of the event that acknowledges a broken row; see {@link acknowledge}. */
+  static ACKNOWLEDGE = 'atc-audit.chain.acknowledge';
+  /** What SQLite does not give back as written: a NUL (the text ends there) and half a surrogate pair (stored as U+FFFD). */
+  static UNSTORABLE = /[\0\p{Surrogate}]/u;
 
   /**
    * @param {object} deps
@@ -103,7 +107,8 @@ export class AuditService {
       const bytes = Buffer.byteLength(meta);
       if (bytes > this.options.metaMaxBytes) throw new AuditError('META_TOO_LARGE', `events[${index}].meta is ${bytes} bytes, limit ${this.options.metaMaxBytes}`, { index, bytes, max: this.options.metaMaxBytes });
     }
-    return {
+    /** @type {EventRecord} */
+    const record = {
       id: Ids.create('evt'),
       clientId: e.id ?? null,
       source,
@@ -118,6 +123,21 @@ export class AuditService {
       at,
       receivedAt: now,
     };
+    // The hash covers the text as received, so text that reads back differently would break the chain for good.
+    // Metadata cannot: its canonical JSON carries these characters as escapes.
+    const field = AuditService.#unstorable(record);
+    if (field) throw new AuditError('INVALID_EVENT', `events[${index}].${field} contains a NUL or half a surrogate pair`, { index, field });
+    return record;
+  }
+
+  /** Path of the first text in `value` that does not read back from SQLite as written. @param {object} value @returns {string|null} */
+  static #unstorable(value) {
+    for (const [key, v] of Object.entries(value)) {
+      if (typeof v === 'string' && AuditService.UNSTORABLE.test(v)) return key;
+      const inner = v !== null && typeof v === 'object' ? AuditService.#unstorable(v) : null;
+      if (inner) return `${key}.${inner}`;
+    }
+    return null;
   }
 
   /** @param {Party|undefined} p */
@@ -173,24 +193,32 @@ export class AuditService {
    * (`this.anchorSigner`), every anchor whose `seq` falls in range is additionally checked against
    * the hash `verify()` itself just recomputed for that seq (catches a tampered/forged anchor even
    * if the live chain around it is untouched) and its signature (catches a forged or corrupted
-   * signature, or one from an unrecognised key).
+   * signature, or one from an unrecognised key). `exceptions` lists the rows that stand although
+   * they do not hash as read: see {@link acknowledge} and `ChainException`.
    * @param {{ fromSeq?: number, toSeq?: number }} range
    */
   verify({ fromSeq, toSeq } = {}) {
     const head = this.events.head();
     const min = this.events.minSeq();
+    /** @type {import('../types.js').ChainException[]} */
+    const exceptions = [];
+    const judge = (/** @type {EventRow & { nul?: number }} */ row) => {
+      const { stands, exception } = this.#judge(row);
+      if (exception) exceptions.push(exception);
+      return stands;
+    };
     const anchors = { checked: 0, invalid: /** @type {{ seq: number, reason: string }[]} */ ([]) };
     // A chain shorter than its latest anchor lost events from the end (a restore of an older snapshot
     // takes the anchors table with it, so a copy of the anchors kept off-host is what catches that case).
     const latest = this.events.latestAnchor();
-    if (latest && latest.seq > head.seq) return { ok: false, checked: 0, fromSeq: fromSeq ?? min, toSeq: toSeq ?? head.seq, firstBroken: head.seq + 1, head, reason: `chain head is seq ${head.seq} but anchor seq ${latest.seq} exists: events were removed from the end`, anchors };
-    if (min === null) return { ok: true, checked: 0, fromSeq: null, toSeq: null, firstBroken: null, head, anchors };
+    if (latest && latest.seq > head.seq) return { ok: false, checked: 0, fromSeq: fromSeq ?? min, toSeq: toSeq ?? head.seq, firstBroken: head.seq + 1, head, reason: `chain head is seq ${head.seq} but anchor seq ${latest.seq} exists: events were removed from the end`, anchors, exceptions };
+    if (min === null) return { ok: true, checked: 0, fromSeq: null, toSeq: null, firstBroken: null, head, anchors, exceptions };
     const from = fromSeq ?? min;
     const to = toSeq ?? head.seq;
     if (to < from) throw new AuditError('RANGE_TOO_LARGE', 'toSeq must be >= fromSeq');
     if (to - from + 1 > this.options.verifyMaxRows) throw new AuditError('RANGE_TOO_LARGE', `verify at most ${this.options.verifyMaxRows} events per request`, { max: this.options.verifyMaxRows });
     const startPrev = this.events.trustedPrevHash(from);
-    if (startPrev === null) return { ok: false, checked: 0, fromSeq: from, toSeq: to, firstBroken: from, head, reason: `no trusted predecessor for seq ${from}`, anchors };
+    if (startPrev === null) return { ok: false, checked: 0, fromSeq: from, toSeq: to, firstBroken: from, head, reason: `no trusted predecessor for seq ${from}`, anchors, exceptions };
     let prev = startPrev;
     let checked = 0;
     let expectedSeq = from;
@@ -200,12 +228,12 @@ export class AuditService {
       if (rows.length === 0) break;
       for (const row of rows) {
         // A gap in seq means a row was deleted; the hash check below would also catch it, but report it precisely.
-        if (row.seq !== expectedSeq) return { ok: false, checked, fromSeq: from, toSeq: to, firstBroken: expectedSeq, head, reason: `seq ${expectedSeq} is missing`, anchors };
+        if (row.seq !== expectedSeq) return { ok: false, checked, fromSeq: from, toSeq: to, firstBroken: expectedSeq, head, reason: `seq ${expectedSeq} is missing`, anchors, exceptions };
         expectedSeq++;
       }
-      const r = HashChain.verify(rows, prev);
+      const r = HashChain.verify(rows, prev, judge);
       checked += r.checked;
-      if (r.firstBroken !== null) return { ok: false, checked, fromSeq: from, toSeq: to, firstBroken: r.firstBroken, head, reason: `hash mismatch at seq ${r.firstBroken}`, anchors };
+      if (r.firstBroken !== null) return { ok: false, checked, fromSeq: from, toSeq: to, firstBroken: r.firstBroken, head, reason: `hash mismatch at seq ${r.firstBroken}`, anchors, exceptions };
       if (anchorBySeq) {
         for (const row of rows) {
           const a = anchorBySeq.get(row.seq);
@@ -219,11 +247,80 @@ export class AuditService {
       prev = /** @type {string} */ (r.lastHash);
       cursor = /** @type {number} */ (r.lastSeq) + 1;
     }
-    if (expectedSeq <= to) return { ok: false, checked, fromSeq: from, toSeq: to, firstBroken: expectedSeq, head, reason: `seq ${expectedSeq} is missing`, anchors };
+    if (expectedSeq <= to) return { ok: false, checked, fromSeq: from, toSeq: to, firstBroken: expectedSeq, head, reason: `seq ${expectedSeq} is missing`, anchors, exceptions };
     if (anchors.invalid.length > 0) {
-      return { ok: false, checked, fromSeq: from, toSeq: to, firstBroken: anchors.invalid[0].seq, head, reason: `seq ${anchors.invalid[0].seq}: ${anchors.invalid[0].reason}`, anchors };
+      return { ok: false, checked, fromSeq: from, toSeq: to, firstBroken: anchors.invalid[0].seq, head, reason: `seq ${anchors.invalid[0].seq}: ${anchors.invalid[0].reason}`, anchors, exceptions };
     }
-    return { ok: true, checked, fromSeq: from, toSeq: to, firstBroken: null, head, anchors };
+    return { ok: true, checked, fromSeq: from, toSeq: to, firstBroken: null, head, anchors, exceptions };
+  }
+
+  /**
+   * A row that does not hash as read, or whose text may not read back as stored. It stands when its
+   * stored bytes give its hash, or when an operator acknowledged exactly the content it has now.
+   * @param {EventRow & { nul?: number }} row
+   * @returns {{ stands: boolean, exception?: import('../types.js').ChainException }}
+   */
+  #judge(row) {
+    const exact = this.events.exact(row);
+    if (exact === null) return { stands: false };
+    const contentHash = HashChain.hash(row.prev_hash, exact);
+    if (contentHash === row.hash) {
+      if (!row.nul) return { stands: true };
+      const text = Object.fromEntries(EventStore.TEXT.filter((c) => String(exact[c]).includes('\0')).map((c) => [c, String(exact[c])]));
+      return { stands: true, exception: { seq: row.seq, id: row.id, kind: 'nul_text', text } };
+    }
+    const ack = this.#acknowledgement(row);
+    if (!ack || ack.meta.eventHash !== row.hash || ack.meta.contentHash !== contentHash) return { stands: false };
+    return { stands: true, exception: AuditService.#acknowledged(row, ack.row) };
+  }
+
+  /**
+   * The event that acknowledges a row, unless it was itself changed after it was appended.
+   * @param {EventRow} row
+   */
+  #acknowledgement(row) {
+    const ack = this.events.firstAbout({ type: 'event', id: row.id }, AuditService.SELF_SOURCE, AuditService.ACKNOWLEDGE);
+    if (!ack || ack.seq <= row.seq || HashChain.hash(ack.prev_hash, ack) !== ack.hash) return null;
+    return { row: ack, meta: /** @type {{ eventHash: string, contentHash: string }} */ (JSON.parse(/** @type {string} */ (ack.meta))) };
+  }
+
+  /** @param {EventRow} row @param {EventRow} ack @returns {import('../types.js').ChainException} */
+  static #acknowledged(row, ack) {
+    const { reason } = /** @type {{ reason: string }} */ (JSON.parse(/** @type {string} */ (ack.meta)));
+    return { seq: row.seq, id: row.id, kind: 'acknowledged', eventId: ack.id, by: /** @type {string} */ (ack.actor_id), at: new Date(ack.at).toISOString(), reason };
+  }
+
+  /**
+   * Recovery for a chain an older version broke itself: it hashed half a surrogate pair, which SQLite
+   * stores as U+FFFD, so the event can never give its hash again. The acknowledgement is an event in the
+   * chain (`atc-audit.chain.acknowledge`) naming the row, its hash and the hash of what it holds now;
+   * nothing stored is changed. {@link verify} then goes on past the row and lists it under `exceptions`
+   * every time, and any later change of the row fails again. Refused for whatever that defect cannot
+   * have caused: a moved or missing row, one without U+FFFD, one received since ingest refuses such text.
+   * @param {{ seq: number, reason: string }} input
+   * @param {string} keyId
+   * @param {number} [now]
+   * @returns {import('../types.js').ChainException}
+   */
+  acknowledge({ seq, reason }, keyId, now = Date.now()) {
+    return this.events.db.transaction(() => {
+      const row = this.events.bySeq(seq);
+      if (!row) throw new AuditError('EVENT_NOT_FOUND', `no event has seq ${seq}`);
+      const refuse = (/** @type {string} */ why) => new AuditError('NOT_ACKNOWLEDGEABLE', `seq ${seq} ${why}`, { seq });
+      const next = this.events.bySeq(seq + 1);
+      const linked = this.events.trustedPrevHash(seq) === row.prev_hash && (next ? next.prev_hash === row.hash : seq === this.events.head().seq);
+      if (!linked) throw refuse('is not linked to the events next to it: rows were changed, moved or removed');
+      const exact = this.events.exact(row);
+      if (exact === null) throw refuse('holds text this service cannot have written');
+      const contentHash = HashChain.hash(row.prev_hash, exact);
+      if (contentHash === row.hash) throw refuse('matches its hash, there is nothing to acknowledge');
+      if (seq > this.events.uncheckedTextUntil()) throw refuse('was received after such text was refused, so its content was changed');
+      if (!EventStore.TEXT.some((c) => String(exact[c]).includes('\uFFFD'))) throw refuse('holds no replaced character, so its content was changed');
+      if (this.events.firstAbout({ type: 'event', id: row.id }, AuditService.SELF_SOURCE, AuditService.ACKNOWLEDGE)) throw refuse('was acknowledged before; an event is acknowledged once');
+      const ack = this.#selfEvent(AuditService.ACKNOWLEDGE, keyId, { type: 'event', id: row.id }, { seq, eventHash: row.hash, contentHash, reason }, now);
+      this.counters.add('breaks_acknowledged');
+      return AuditService.#acknowledged(row, ack);
+    });
   }
 
   /**
@@ -285,12 +382,13 @@ export class AuditService {
     const from = Date.parse(input.from);
     const to = Date.parse(input.to);
     if (!(to > from)) throw new AuditError('INVALID_HOLD', '`to` must be after `from`');
+    if (AuditService.UNSTORABLE.test(input.reason)) throw new AuditError('INVALID_HOLD', '`reason` contains a NUL or half a surrogate pair');
     if (holds.count() >= this.maxHolds) throw new AuditError('QUOTA_EXCEEDED', `at most ${this.maxHolds} legal holds`, { max: this.maxHolds });
     /** @type {import('../types.js').HoldRow} */
     const row = { id: Ids.create('hld', now), source: input.source ?? null, from_at: from, to_at: to, reason: input.reason, created_by: keyId, created_at: now };
     this.events.db.transaction(() => {
       holds.insert(row);
-      this.#selfEvent('atc-audit.hold.create', keyId, row, now);
+      this.#selfEvent('atc-audit.hold.create', keyId, { type: 'hold', id: row.id }, AuditService.#holdMeta(row), now);
       this.counters.add('holds_created');
     });
     return row;
@@ -320,7 +418,7 @@ export class AuditService {
     if (!row) throw new AuditError('HOLD_NOT_FOUND', 'hold not found');
     this.events.db.transaction(() => {
       holds.delete(id);
-      this.#selfEvent('atc-audit.hold.delete', keyId, row, now);
+      this.#selfEvent('atc-audit.hold.delete', keyId, { type: 'hold', id: row.id }, AuditService.#holdMeta(row), now);
       this.counters.add('holds_deleted');
     });
     return row;
@@ -332,20 +430,28 @@ export class AuditService {
   }
 
   /**
-   * An event this service records about its own operator actions, source `atc-audit`. Meta carries
-   * the hold's range only: never the free-text reason.
+   * What a hold's event says about it: its range, never the free-text reason.
+   * @param {import('../types.js').HoldRow} hold
+   */
+  static #holdMeta(hold) {
+    return { holdSource: hold.source, from: new Date(hold.from_at).toISOString(), to: new Date(hold.to_at).toISOString() };
+  }
+
+  /**
+   * An event this service records about its own operator actions, source `atc-audit`.
    * @param {string} action
    * @param {string} keyId
-   * @param {import('../types.js').HoldRow} hold
+   * @param {Party} target
+   * @param {Record<string, unknown>} meta
    * @param {number} now
    */
-  #selfEvent(action, keyId, hold, now) {
-    const meta = Canonical.stringify({ holdSource: hold.source, from: new Date(hold.from_at).toISOString(), to: new Date(hold.to_at).toISOString() });
-    this.events.append([{
+  #selfEvent(action, keyId, target, meta, now) {
+    const [{ row }] = this.events.append([{
       id: Ids.create('evt', now), clientId: null, source: AuditService.SELF_SOURCE, action, outcome: 'success',
-      actor: { type: 'key', id: keyId }, target: { type: 'hold', id: hold.id },
-      ip: null, userAgent: null, requestId: null, meta, at: now, receivedAt: now,
+      actor: { type: 'key', id: keyId }, target,
+      ip: null, userAgent: null, requestId: null, meta: Canonical.stringify(meta), at: now, receivedAt: now,
     }]);
+    return row;
   }
 
   /**

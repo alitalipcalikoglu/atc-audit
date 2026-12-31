@@ -181,6 +181,13 @@ export class AuditApi {
       return s.verify({ fromSeq: q.fromSeq ? Number(q.fromSeq) : undefined, toSeq: q.toSeq ? Number(q.toSeq) : undefined });
     });
 
+    // Recorded in the chain itself, like the legal holds below.
+    api.post('/chain/acknowledgements', { ...admin, schema: { body: Schemas.acknowledge } }, async (request, reply) => {
+      const acknowledgement = s.acknowledge(/** @type {{ seq: number, reason: string }} */ (request.body), request.apiKeyId);
+      void this.health.chainCheck?.recheck(); // `/ready` need not wait for the next scheduled check
+      return reply.code(201).send({ acknowledgement });
+    });
+
     api.get('/chain/anchors', { ...read, schema: { querystring: Schemas.anchorsQuery } }, async (request) => {
       const q = /** @type {{ limit?: string, cursor?: string }} */ (request.query);
       const limit = q.limit ? Number(q.limit) : 50;
@@ -239,6 +246,7 @@ export class AuditApi {
     holds_created: 'Legal holds placed.',
     holds_deleted: 'Legal holds released.',
     retention_deleted: 'Events deleted by retention.',
+    breaks_acknowledged: 'Broken events acknowledged by an administrator.',
   });
 
   /**

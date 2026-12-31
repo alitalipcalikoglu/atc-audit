@@ -147,7 +147,7 @@ paths:
         database at request time; every `*_total` counter (`audit_chain_check_failures_total`,
         `audit_anchors_written_total`, `audit_anchor_already_anchored_total`, `audit_anchor_exports_total`,
         `audit_anchor_export_failures_total`, `audit_holds_created_total`, `audit_holds_deleted_total`,
-        `audit_retention_deleted_total`, `events_publish_total{result}`) is stored in the database and
+        `audit_retention_deleted_total`, `audit_breaks_acknowledged_total`, `events_publish_total{result}`) is stored in the database and
         survives restarts. `audit_chain_full_check_age_seconds` is the time since the self-check last read the
         whole chain (`CHAIN_FULL_CHECK_DAYS`), absent before the first pass.
       x-required-role: read
@@ -493,7 +493,8 @@ paths:
         Defaults to the whole stored range when `fromSeq`/`toSeq` are omitted. When this
         instance has anchoring configured, every anchor whose `seq` falls in range is also
         checked against the recomputed hash and its Ed25519 signature; anchor problems are
-        reported in `anchors` and also fail `ok`.
+        reported in `anchors` and also fail `ok`. Events accepted although a plain read of them does not
+        give their hash are listed in `exceptions`, every time.
       x-required-role: read
       parameters:
         - $ref: '#/components/parameters/FromSeqParam'
@@ -521,6 +522,59 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /v1/chain/acknowledgements:
+    post:
+      operationId: atc-audit.chain.acknowledge
+      tags: [chain]
+      summary: Acknowledge an event whose text an older version could not store as it was hashed.
+      description: >-
+        Older versions accepted half a surrogate pair in a name, id, `userAgent` or `requestId`; SQLite
+        stores U+FFFD instead, so such an event never gives its hash again. The acknowledgement is an
+        event in the chain (`atc-audit.chain.acknowledge`, actor the key id) with the hash of what the
+        event holds now; nothing stored is changed. Verification then goes on past the event and lists it
+        in `exceptions`; any later change of it fails again. An event is acknowledged once, and only when
+        this defect can explain it. The chain self-check runs again right away.
+      x-required-role: admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AcknowledgementCreate'
+      responses:
+        '201':
+          description: The acknowledgement, as verification lists it from now on.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [acknowledgement]
+                properties:
+                  acknowledgement: { $ref: '#/components/schemas/ChainException' }
+        '400':
+          description: The body failed validation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: No event has this `seq` (`EVENT_NOT_FOUND`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '409':
+          description: >-
+            `NOT_ACKNOWLEDGEABLE`: the event matches its hash, was acknowledged before, or the defect
+            cannot explain the mismatch (treat it as tampering).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
         '429':
           $ref: '#/components/responses/RateLimited'
 
@@ -908,7 +962,7 @@ components:
                 `INVALID_CURSOR`, `RANGE_TOO_LARGE`, `INVALID_HOLD` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403);
                 `EVENT_NOT_FOUND`, `HOLD_NOT_FOUND`, `NOT_FOUND` (unmatched route or a resource with no dedicated
                 domain code, e.g. "no anchor has been written yet", 404); `IDEMPOTENCY_MISMATCH`,
-                `IDEMPOTENCY_IN_PROGRESS` (409); `META_TOO_LARGE`, `BATCH_TOO_LARGE` (413); `QUOTA_EXCEEDED`,
+                `IDEMPOTENCY_IN_PROGRESS`, `NOT_ACKNOWLEDGEABLE` (409); `META_TOO_LARGE`, `BATCH_TOO_LARGE` (413); `QUOTA_EXCEEDED`,
                 `RATE_LIMITED` (429); `INTERNAL_ERROR` (500).
             message:
               type: string
@@ -1163,7 +1217,7 @@ components:
 
     ChainVerifyResult:
       type: object
-      required: [ok, checked, fromSeq, toSeq, firstBroken, head, anchors]
+      required: [ok, checked, fromSeq, toSeq, firstBroken, head, anchors, exceptions]
       properties:
         ok:
           type: boolean
@@ -1198,6 +1252,40 @@ components:
                 properties:
                   seq: { type: integer }
                   reason: { type: string }
+        exceptions:
+          type: array
+          description: Events in range that were accepted although a plain read of them does not give their hash.
+          items: { $ref: '#/components/schemas/ChainException' }
+
+    ChainException:
+      type: object
+      required: [seq, id, kind]
+      properties:
+        seq: { type: integer }
+        id: { $ref: '#/components/schemas/EventId' }
+        kind:
+          type: string
+          enum: [nul_text, acknowledged]
+          description: >-
+            `nul_text`: some text holds a NUL and reads short, but the stored bytes give the hash, so the
+            event is intact. `acknowledged`: the content does not give the hash and an administrator
+            recorded that.
+        text:
+          type: object
+          additionalProperties: { type: string }
+          description: '`nul_text` only: the affected columns in full.'
+        eventId: { $ref: '#/components/schemas/EventId' }
+        by: { type: string, description: '`acknowledged` only: the id of the key that acknowledged it.' }
+        at: { type: string, format: date-time }
+        reason: { type: string }
+
+    AcknowledgementCreate:
+      type: object
+      additionalProperties: false
+      required: [seq, reason]
+      properties:
+        seq: { type: integer, minimum: 1 }
+        reason: { type: string, minLength: 1, maxLength: 500, description: Stored in the chain for good. }
 
     Anchor:
       type: object

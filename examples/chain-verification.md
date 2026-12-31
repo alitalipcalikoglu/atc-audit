@@ -25,7 +25,7 @@ rcurl $AUDIT/v1/chain/verify
 ```
 
 ```json
-{ "ok": true, "checked": 903, "fromSeq": 1, "toSeq": 903, "firstBroken": null, "head": { "seq": 903, "hash": "9c1f…" } }
+{ "ok": true, "checked": 903, "fromSeq": 1, "toSeq": 903, "firstBroken": null, "head": { "seq": 903, "hash": "9c1f…" }, "anchors": { "checked": 0, "invalid": [] }, "exceptions": [] }
 ```
 
 A range, for large logs (at most `VERIFY_MAX_ROWS` per call, default 100 000):
@@ -41,6 +41,8 @@ On tampering:
 ```
 
 `reason` is either `hash mismatch at seq N` (a row was changed, or an earlier row removed and the gap closed) or `seq N is missing` (a row was deleted).
+
+`exceptions` lists events accepted although a plain read of them does not give their hash; it stays empty unless an older version stored text SQLite cannot give back (see [chain recovery](chain-recovery.md)).
 
 ## Checkpoints after retention
 
@@ -66,4 +68,4 @@ export function hashOf(prevHash, e) {
 }
 ```
 
-Feed an NDJSON export line by line: `hashOf(prev, e) === e.hash` and `e.prevHash === prev` must hold for every row. Note that `actor`/`target` in the export omit `name` when it is null, which matches the stored payload.
+Feed an NDJSON export line by line: `hashOf(prev, e) === e.hash` and `e.prevHash === prev` must hold for every row. Note that `actor`/`target` in the export omit `name` when it is null, which matches the stored payload. Events that `verify` lists under `exceptions` do not match here: for `nul_text`, put the full values from `text` in first; for `acknowledged`, the original text is lost, so go on with `e.hash`.

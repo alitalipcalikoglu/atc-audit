@@ -38,7 +38,7 @@ npm run typecheck
 
 - **An event** is `action` (`atc-auth.login`, `order.create`), `outcome` (`success`/`failure`/`denied`), `actor` and `target` (`{ type, id, name? }`), `ip`, `userAgent`, `requestId`, free-form `meta`, and `at`. The service adds `source`, `seq`, `receivedAt`, `prevHash`, `hash`.
 - **Source is the key.** Callers authenticate with `Authorization: Bearer <secret>` from `AUDIT_API_KEYS`; the key's id is recorded as `source`. A caller cannot write events under another service's name.
-- **Roles.** Keys are `write` (producers), `read` (dashboards, exporters), `readwrite`, or `admin` (everything, plus placing and releasing legal holds).
+- **Roles.** Keys are `write` (producers), `read` (dashboards, exporters), `readwrite`, or `admin` (everything, plus placing and releasing legal holds and acknowledging a broken event).
 - **Hash chain.** `hash = SHA-256(prevHash + "\n" + canonical JSON of the event)`. Editing, removing or reordering a stored event breaks every later hash; `GET /v1/chain/verify` recomputes and reports the first broken position.
 - **Signed anchors (optional; on in the stack's setup, which generates `keys/anchor-private.pem`).** With `ANCHOR_PRIVATE_KEY_PATH` set, a periodic job signs the current chain head (Ed25519) and records it in `anchors`; `verify()` checks any anchor in range against both the recomputed hash and its signature. See "Chain anchors" below.
 - **Ids and lists.** Stored events are `evt_<time><random>` (the platform's one id format) and carry `seq` in the hash chain; lists answer `{ items, nextCursor }` with an opaque cursor (events, export, anchors and holds alike); an edited or foreign cursor is `400 INVALID_CURSOR`.
@@ -69,6 +69,7 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | GET | `/v1/events/export` | read | Same filters, oldest first by `seq` (`order=at` for event time), streamed as `format=ndjson` (default) or `csv`, capped by `EXPORT_MAX_ROWS`; the `X-Next-Cursor` trailer continues it with `cursor` (see "Export continuation"). |
 | GET | `/v1/chain/head` | read | `{ seq, hash }` of the newest event. |
 | GET | `/v1/chain/verify` | read | Recompute the chain over `fromSeq..toSeq` (default all, ≤ `VERIFY_MAX_ROWS`); also checks any anchor in range, if anchors are configured. |
+| POST | `/v1/chain/acknowledgements` | admin | `{ seq, reason }`: acknowledge an event an older version could not store as it hashed it; see "Text that broke the chain". `201`. |
 | GET | `/v1/chain/anchors` | read | Anchors, newest first (`limit` ≤ 200, `cursor`; `{ items, nextCursor }`). |
 | GET | `/v1/chain/anchors/latest` | read | Most recent anchor; `404` if none written yet. |
 | GET | `/.well-known/audit-anchor-key` | none | Current (and previous, during rotation) Ed25519 public key, PEM — verify an anchor with no database and no private key. `404` when anchors are not configured. |
@@ -78,7 +79,7 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | GET | `/v1/stats` | read | Window aggregates for `hours` (default 24): outcomes, sources, top actions, actors, failures; plus `retention` (`held`, `retainedLonger`, `expiredKept`, whole store). |
 | GET | `/metrics` | read | Prometheus text: totals, per source, last hour, oldest age, head seq, database size, chain self-check failures, anchor export failures, already-anchored heads, uptime. |
 
-Error codes: `VALIDATION_FAILED`, `INVALID_EVENT`, `TIMESTAMP_INVALID`, `INVALID_CURSOR`, `RANGE_TOO_LARGE`, `INVALID_HOLD` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `EVENT_NOT_FOUND`, `HOLD_NOT_FOUND`, `NOT_FOUND` (404); `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `META_TOO_LARGE`, `BATCH_TOO_LARGE` (413); `QUOTA_EXCEEDED`, `RATE_LIMITED` (429). Full contract: [openapi.yaml](openapi.yaml).
+Error codes: `VALIDATION_FAILED`, `INVALID_EVENT`, `TIMESTAMP_INVALID`, `INVALID_CURSOR`, `RANGE_TOO_LARGE`, `INVALID_HOLD` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `EVENT_NOT_FOUND`, `HOLD_NOT_FOUND`, `NOT_FOUND` (404); `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS`, `NOT_ACKNOWLEDGEABLE` (409); `META_TOO_LARGE`, `BATCH_TOO_LARGE` (413); `QUOTA_EXCEEDED`, `RATE_LIMITED` (429). Full contract: [openapi.yaml](openapi.yaml).
 
 ### Recording from a service
 
@@ -126,6 +127,7 @@ Shutdown budget: the force-exit budget is 10 000 (request drain) + `ANCHOR_WEBHO
 
 - API keys compared in constant time; per-key rate limit; read/write separation; bodies capped at `BODY_LIMIT`; unknown fields rejected; `Cache-Control: no-store` on every response.
 - `source` is derived from the key, never from the body. Client timestamps may not be more than `CLOCK_SKEW_SEC` in the future nor more than `AT_SKEW_PAST_MS` (seven days) in the past, so a writer cannot date an event out of the recent views; `receivedAt` is always the server clock and `receivedFrom`/`receivedTo` filter on it.
+- Text SQLite does not give back as written, a NUL or half a surrogate pair, is refused with `400 INVALID_EVENT` in every id, name, `userAgent` and `requestId` (`details.field` names it), so no caller can break the chain. Inside `meta` it is allowed: the stored JSON escapes it.
 - Hash chain over all stored fields with canonical JSON; verification detects modification, deletion and reordering. The chain has a single writer (one process per database).
 - CSV export neutralises formula injection; exports and lists run under the read role only.
 - Redaction is a safety net for accidental secrets in `meta`, not a substitute for not sending them. Meta nested deeper than 16 levels is refused with `400 INVALID_EVENT` while redaction is on (64 with it off), never stored half-redacted.
@@ -237,6 +239,28 @@ time with `GET /v1/chain/verify`. A failure:
 
 See [examples/chain-self-check.md](examples/chain-self-check.md).
 
+## Text that broke the chain
+
+Versions before 1.50 accepted a NUL and half a surrogate pair in ids, names, `userAgent` and `requestId`. The
+hash covered the text as received, but SQLite reads such text back differently, so verification failed at
+that event and never looked past it. What the upgrade does about events already stored:
+
+- **NUL.** The stored bytes are complete, only a plain read ends at the NUL. Verification checks them against
+  the hash, so the event is proven intact and nothing has to be done.
+- **Half a surrogate pair.** U+FFFD was stored in its place and the original is lost, so the event cannot be
+  proven intact. After comparing it with the caller's own records, an `admin` key acknowledges it with
+  `POST /v1/chain/acknowledgements { seq, reason }`.
+
+Both are listed under `exceptions` by every `GET /v1/chain/verify` that covers them. An acknowledgement
+hides nothing: it is an event in the chain itself (`atc-audit.chain.acknowledge`) with the key, the reason and
+the hash of the content accepted, so a later change of that event, or of the acknowledgement, fails
+verification again, and an event is acknowledged only once. It is refused with `409 NOT_ACKNOWLEDGEABLE` for
+anything the defect cannot explain: an event without U+FFFD, one received after the upgrade, one whose
+neighbours were changed or removed. Treat those as tampering. Stored events are never rewritten.
+Someone who can write the database file could append an acknowledgement as they could append any event; it
+would show up in `exceptions` like every other, which is why an unexpected entry there deserves the same
+attention as a failure. See [examples/chain-recovery.md](examples/chain-recovery.md).
+
 ## Anchor export
 
 With `ANCHOR_EXPORT_DIR` set (anchors on), every new anchor is also written as
@@ -297,7 +321,7 @@ against itself; there is nowhere else to forward to. Every other service in the 
 authenticates with a `write`-role key from `AUDIT_API_KEYS` and posts its own write and security
 events here. Its own operator writes (legal holds) are appended to its own chain under source
 `atc-audit`: `atc-audit.hold.create`, `atc-audit.hold.delete` (meta: `holdSource`, `from`, `to`; never the
-reason). See [examples/audit-events.md](examples/audit-events.md).
+reason) and `atc-audit.chain.acknowledge` (meta: `seq`, `eventHash`, `contentHash`, `reason`). See [examples/audit-events.md](examples/audit-events.md).
 
 ## Events
 
@@ -320,7 +344,7 @@ The outbound calls this service can make — `ANCHOR_WEBHOOK_URL` and `ALERT_WEB
 configured — do not carry a trace header either, since they post a signed anchor record or a signed alert
 to an external, operator-configured target, not a request being proxied (proven by a security-regression test — see
 [OBSERVABILITY.md](../atc-stack/docs/OBSERVABILITY.md)).
-`/metrics` is database-derived: the gauges are computed at request time, and every `*_total` counter (`audit_chain_check_failures_total`, `audit_anchors_written_total`, `audit_anchor_already_anchored_total`, `audit_anchor_exports_total`, `audit_anchor_export_failures_total`, `audit_holds_created_total`, `audit_holds_deleted_total`, `audit_retention_deleted_total`, `events_publish_total{result}`) is a row in the `settings` table, so a restart does not reset it. Counters that count a row (anchors written, holds, retention deletions) move in the same transaction as that row. `audit_events_total` is a gauge of the stored events, not a counter.
+`/metrics` is database-derived: the gauges are computed at request time, and every `*_total` counter (`audit_chain_check_failures_total`, `audit_anchors_written_total`, `audit_anchor_already_anchored_total`, `audit_anchor_exports_total`, `audit_anchor_export_failures_total`, `audit_holds_created_total`, `audit_holds_deleted_total`, `audit_retention_deleted_total`, `audit_breaks_acknowledged_total`, `events_publish_total{result}`) is a row in the `settings` table, so a restart does not reset it. Counters that count a row (anchors written, holds, retention deletions) move in the same transaction as that row. `audit_events_total` is a gauge of the stored events, not a counter.
 
 ## Backup / restore
 

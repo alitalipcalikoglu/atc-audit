@@ -25,8 +25,8 @@ for idempotent ingest, indexed for every filter field), `checkpoints` (one row p
 holding the hash of the last row deleted), and `anchors` (Stage 4, schema v2 — one row per signed
 periodic checkpoint of the chain head: `seq PRIMARY KEY`, `hash`, `at`, `key_id`, `signature`; empty
 unless `ANCHOR_PRIVATE_KEY_PATH` is set). Same migration mechanism as every service (`user_version`,
-one transaction per migration, WAL, `synchronous=NORMAL`); 2 migrations so far (v1 the events and retention
-tables, v2 `anchors`).
+one transaction per migration, WAL, `synchronous=NORMAL`); the last one, v6, adds
+`unchecked_text` (one row: the last event stored before ingest refused text SQLite cannot give back as written).
 
 ## Health endpoint
 

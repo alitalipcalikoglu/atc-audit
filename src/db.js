@@ -94,5 +94,14 @@ export class Database extends CoreDatabase {
     ALTER TABLE chain_check ADD COLUMN full_seq INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE chain_check ADD COLUMN full_at INTEGER;
     `,
+    `
+    -- The last event stored before text SQLite cannot give back as written was refused on ingest. Only events
+    -- up to it can carry a hash of such text, so only they can be acknowledged (AuditService.acknowledge). One row.
+    CREATE TABLE unchecked_text (
+      id         INTEGER PRIMARY KEY CHECK (id = 1),
+      until_seq  INTEGER NOT NULL
+    );
+    INSERT INTO unchecked_text (id, until_seq) SELECT 1, COALESCE(MAX(seq), 0) FROM events;
+    `,
   ];
 }

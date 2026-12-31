@@ -73,6 +73,11 @@ export class Schemas {
     properties: { fromSeq: { type: 'string', pattern: '^[1-9][0-9]{0,15}$' }, toSeq: { type: 'string', pattern: '^[1-9][0-9]{0,15}$' } },
   };
 
+  static acknowledge = {
+    type: 'object', additionalProperties: false, required: ['seq', 'reason'],
+    properties: { seq: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER }, reason: { type: 'string', minLength: 1, maxLength: 500 } },
+  };
+
   static statsQuery = {
     type: 'object', additionalProperties: false,
     properties: { hours: { type: 'string', pattern: '^([1-9]|[1-9][0-9]|[1-6][0-9][0-9]|7[01][0-9]|720)$' } },

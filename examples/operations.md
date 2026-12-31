@@ -32,6 +32,7 @@ audit_anchor_export_failures_total 0
 audit_holds_created_total 4
 audit_holds_deleted_total 2
 audit_retention_deleted_total 51220
+audit_breaks_acknowledged_total 0
 audit_process_uptime_seconds 86400
 ```
 

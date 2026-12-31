@@ -71,18 +71,24 @@ export class HashChain {
   }
 
   /**
-   * Walk rows in `seq` order, recomputing every hash.
-   * @param {Iterable<EventRow>} rows
+   * Walk rows in `seq` order, recomputing every hash. A row whose text may not read back as it is
+   * stored (a NUL, which cuts the text short, or U+FFFD, which also stands for bytes that are not
+   * UTF-8) and a row whose hash does not match go to `judge` when one is given.
+   * @param {Iterable<EventRow & { nul?: number }>} rows  `nul`: position of a NUL byte in the row's stored text, 0 = none.
    * @param {string} startPrevHash  Trusted hash preceding the first row.
+   * @param {(row: EventRow & { nul?: number }) => boolean} [judge]  Whether the row stands.
    * @returns {{ checked: number, firstBroken: number|null, lastSeq: number|null, lastHash: string|null }}
    */
-  static verify(rows, startPrevHash) {
+  static verify(rows, startPrevHash, judge) {
     let prev = startPrevHash;
     let checked = 0;
     /** @type {number|null} */
     let lastSeq = null;
     for (const row of rows) {
-      if (row.prev_hash !== prev || HashChain.hash(prev, row) !== row.hash) return { checked, firstBroken: row.seq, lastSeq, lastHash: prev === startPrevHash && checked === 0 ? null : prev };
+      const payload = HashChain.payload(row);
+      const matches = createHash('sha256').update(prev).update('\n').update(payload).digest('hex') === row.hash;
+      const stands = judge && (!matches || row.nul || payload.includes('\uFFFD')) ? row.prev_hash === prev && judge(row) : matches;
+      if (row.prev_hash !== prev || !stands) return { checked, firstBroken: row.seq, lastSeq, lastHash: prev === startPrevHash && checked === 0 ? null : prev };
       prev = row.hash;
       lastSeq = row.seq;
       checked++;

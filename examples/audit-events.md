@@ -6,6 +6,7 @@ This service is the audit sink: other services post their write and security eve
 |---|---|---|---|---|
 | `atc-audit.hold.create` | `POST /v1/holds` | `{ type: "key", id: <key id> }` | `{ type: "hold", id: "hld_…" }` | `{ holdSource, from, to }` |
 | `atc-audit.hold.delete` | `DELETE /v1/holds/:id` | `{ type: "key", id: <key id> }` | `{ type: "hold", id: "hld_…" }` | `{ holdSource, from, to }` |
+| `atc-audit.chain.acknowledge` | `POST /v1/chain/acknowledgements` | `{ type: "key", id: <key id> }` | `{ type: "event", id: "evt_…" }` | `{ seq, eventHash, contentHash, reason }` |
 
 ```bash
 rcurl "$AUDIT/v1/events?source=atc-audit&actionPrefix=atc-audit.hold." | jq '.items[] | {action, actor, target, meta, at}'

@@ -47,6 +47,8 @@ export class FilterSql {
  */
 export class EventStore {
   static COLUMNS = 'seq, id, client_id, source, action, outcome, actor_type, actor_id, actor_name, target_type, target_id, target_name, ip, user_agent, request_id, meta, at, received_at, prev_hash, hash';
+  /** The text columns the hash covers. @type {readonly (keyof EventRow)[]} */
+  static TEXT = Object.freeze(['id', 'client_id', 'source', 'action', 'outcome', 'actor_type', 'actor_id', 'actor_name', 'target_type', 'target_id', 'target_name', 'ip', 'user_agent', 'request_id', 'meta']);
 
   /** @param {Database} db */
   constructor(db) {
@@ -61,7 +63,10 @@ export class EventStore {
       byClientId: db.prepare(`SELECT ${C} FROM events WHERE source = ? AND client_id = ?`),
       byId: db.prepare(`SELECT ${C} FROM events WHERE id = ?`),
       bySeq: db.prepare(`SELECT ${C} FROM events WHERE seq = ?`),
-      range: db.prepare(`SELECT ${C} FROM events WHERE seq >= ? AND seq <= ? ORDER BY seq ASC LIMIT ?`),
+      bytesOf: db.prepare(`SELECT ${EventStore.TEXT.map((c) => `CAST(${c} AS BLOB) AS ${c}`).join(', ')} FROM events WHERE seq = ?`),
+      firstAbout: db.prepare(`SELECT ${C} FROM events WHERE target_type = ? AND target_id = ? AND source = ? AND action = ? ORDER BY seq ASC LIMIT 1`),
+      uncheckedTextUntil: db.prepare(`SELECT until_seq AS seq FROM unchecked_text WHERE id = 1`),
+      range: db.prepare(`SELECT ${C}, instr(CAST(concat_ws('', ${EventStore.TEXT.join(', ')}) AS BLOB), x'00') AS nul FROM events WHERE seq >= ? AND seq <= ? ORDER BY seq ASC LIMIT ?`),
       minSeq: db.prepare(`SELECT MIN(seq) AS seq FROM events`),
       maxSeq: db.prepare(`SELECT MAX(seq) AS seq FROM events`),
       deleteUpTo: db.prepare(`DELETE FROM events WHERE seq <= ?`),
@@ -137,14 +142,48 @@ export class EventStore {
   }
 
   /**
-   * Rows `fromSeq..toSeq` inclusive in chain order, at most `limit`.
+   * A row with its text decoded from the stored bytes: a plain read ends a text at its first NUL.
+   * @param {EventRow} row
+   * @returns {EventRow|null} null when a text column holds something other than UTF-8 text, which this service never writes.
+   */
+  exact(row) {
+    const bytes = /** @type {Record<string, Uint8Array|null>} */ (this.stmt.bytesOf.get(row.seq));
+    /** @type {Record<string, unknown>} */
+    const out = { ...row };
+    for (const column of EventStore.TEXT) {
+      const raw = bytes[column];
+      if (raw === null) { out[column] = null; continue; }
+      if (typeof row[column] !== 'string') return null;
+      const text = Buffer.from(raw).toString('utf8');
+      if (!Buffer.from(text, 'utf8').equals(raw)) return null;
+      out[column] = text;
+    }
+    return /** @type {EventRow} */ (/** @type {unknown} */ (out));
+  }
+
+  /**
+   * The first event of one source and action about a target.
+   * @param {{ type: string, id: string }} target @param {string} source @param {string} action
+   */
+  firstAbout(target, source, action) {
+    return /** @type {EventRow|undefined} */ (this.stmt.firstAbout.get(target.type, target.id, source, action));
+  }
+
+  /** Last seq stored before ingest refused text that does not read back as written; 0 = none. */
+  uncheckedTextUntil() {
+    return Number(/** @type {{ seq: number }} */ (this.stmt.uncheckedTextUntil.get()).seq);
+  }
+
+  /**
+   * Rows `fromSeq..toSeq` inclusive in chain order, at most `limit`, each with `nul`: where its stored
+   * text holds a NUL byte (0 = nowhere).
    * @param {number} fromSeq
    * @param {number} toSeq
    * @param {number} limit
-   * @returns {EventRow[]}
+   * @returns {(EventRow & { nul: number })[]}
    */
   range(fromSeq, toSeq, limit) {
-    return /** @type {EventRow[]} */ (this.stmt.range.all(fromSeq, toSeq, limit));
+    return /** @type {(EventRow & { nul: number })[]} */ (this.stmt.range.all(fromSeq, toSeq, limit));
   }
 
   /**

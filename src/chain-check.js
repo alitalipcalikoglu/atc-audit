@@ -70,6 +70,12 @@ export class ChainCheck {
     return this.running;
   }
 
+  /** Check again now, after a run in progress. */
+  async recheck() {
+    while (this.running) await this.running;
+    if (!this.stopping) await this.trigger();
+  }
+
   /** @returns {boolean} whether `/ready` should report `degraded` */
   get degraded() {
     return this.status !== null && !this.status.ok;

@@ -144,6 +144,22 @@
  * @property {number} [receivedTo]    Exclusive upper bound on `received_at` (ms).
  */
 
+/**
+ * An event `verify()` accepts although it does not hash as a plain read returns it.
+ * `nul_text`: some text holds a NUL, which cuts a read short; the stored bytes give the hash, so the
+ * event is intact, and `text` has those columns in full. `acknowledged`: the stored content does not
+ * give the hash, and an administrator recorded that (event `eventId`).
+ * @typedef {object} ChainException
+ * @property {number} seq
+ * @property {string} id
+ * @property {'nul_text'|'acknowledged'} kind
+ * @property {Record<string, string>} [text]
+ * @property {string} [eventId]
+ * @property {string} [by]      API key id.
+ * @property {string} [at]      ISO 8601.
+ * @property {string} [reason]
+ */
+
 /** @typedef {import('fastify').FastifyBaseLogger} Logger */
 
 export {};

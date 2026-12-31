@@ -13,6 +13,7 @@ export class AuditError extends Error {
     FORBIDDEN: 403,
     INVALID_HOLD: 400,
     HOLD_NOT_FOUND: 404,
+    NOT_ACKNOWLEDGEABLE: 409,
     QUOTA_EXCEEDED: 429,
   };
 

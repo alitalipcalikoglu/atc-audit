@@ -73,7 +73,7 @@ Configure the list with `REDACT_KEYS`. This is a safety net; do not send secrets
 | Status | Code | Cause |
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | Shape or pattern violated; `details` lists the paths. Unknown fields are rejected. |
-| 400 | `INVALID_EVENT` | `ip` is not an IP address. |
+| 400 | `INVALID_EVENT` | `ip` is not an IP address, or an id, name, `userAgent` or `requestId` contains a NUL or half a surrogate pair (`details.field`). |
 | 400 | `TIMESTAMP_INVALID` | `at` unparsable or too far in the future. |
 | 413 | `META_TOO_LARGE` | `meta` exceeds `META_MAX_BYTES` after canonicalisation. |
 | 403 | `FORBIDDEN` | The key is read-only. |

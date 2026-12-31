@@ -15,6 +15,7 @@ export class Counters {
     'holds_created',
     'holds_deleted',
     'retention_deleted',
+    'breaks_acknowledged',
     'events_publish_published',
     'events_publish_sent',
     'events_publish_dropped',
