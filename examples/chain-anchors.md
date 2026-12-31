@@ -90,18 +90,20 @@ const result = verifier.verify({ seq: 903, hash: '9c1f…', at: Date.parse('2026
 
 ```bash
 npm run anchor-keygen -- keys/anchor-2027
+cat keys/anchor-public.pem >> keys/anchor-previous.pem   # the old public key joins the ones before it
 ```
 
 ```bash
 ANCHOR_PRIVATE_KEY_PATH=./keys/anchor-2027-private.pem
-ANCHOR_PREVIOUS_PUBLIC_KEY_PATH=./keys/anchor-public.pem   # the old public key
+ANCHOR_PREVIOUS_PUBLIC_KEY_PATH=./keys/anchor-previous.pem   # one PEM block per rotated-out key
 ```
 
 Restart. New anchors sign with the new key; anchors signed before the rotation still verify, because
-`verify()` and `.well-known/audit-anchor-key` both check `keyId` against either the current or the
-previous key. Keep `ANCHOR_PREVIOUS_PUBLIC_KEY_PATH` configured for as long as you might need to
-verify pre-rotation anchors — dropping it makes the service itself report them "signed by an
-unrecognised key" (still cryptographically valid against the old public key file, if you kept one,
+`verify()` looks the anchor's `keyId` up among the current key and every key in that file, and
+`.well-known/audit-anchor-key` publishes them all (`{ "current": {…}, "previous": [{…}, {…}] }`). The next
+rotation appends `keys/anchor-2027-public.pem` to the same file. Do not replace its content: an anchor
+whose key is missing makes `verify()` and the self-check fail with "signed by an unrecognised key". A key can
+go once the events its anchors cover have been purged by retention (still cryptographically valid against the old public key file, if you kept one,
 just no longer checked by this running instance).
 
 ## Pushing anchors externally (optional, read this before relying on it)
@@ -162,7 +164,7 @@ Pitfalls: the directory must be writable by the service user (startup fails othe
 
 ## Backup
 
-Back up `keys/` (the anchor signing key pair, and the previous public key during a rotation)
+Back up `keys/` (the anchor signing key pair, and the file with the previous public keys)
 alongside the database — `stack backup` from the workspace root does this for you. Losing the
 private key means no *new* anchor can be signed under that `keyId` again; generate a fresh pair and
 treat it as a rotation. Every anchor already written and verified stays valid regardless.

@@ -78,11 +78,8 @@ export class AuditApi {
     app.get('/.well-known/audit-anchor-key', { logLevel: 'warn' }, async (_request, reply) => {
       if (!this.anchorSigner) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'anchors are not configured on this service' } });
       reply.header('cache-control', 'public, max-age=300');
-      const signer = this.anchorSigner;
-      return {
-        current: { keyId: signer.keyId, algorithm: 'Ed25519', publicKey: signer.publicKeyPem() },
-        previous: signer.previousKeyId ? { keyId: signer.previousKeyId, algorithm: 'Ed25519', publicKey: signer.previousPublicKeyPem() } : null,
-      };
+      const [current, ...previous] = this.anchorSigner.publicKeys();
+      return { current, previous };
     });
     await app.register((api) => this.#registerV1(api), { prefix: '/v1' });
     await app.register((ops) => this.#registerMetrics(ops));

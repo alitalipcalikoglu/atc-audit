@@ -15,7 +15,7 @@ import { Canonical } from '../chain.js';
  * JOSE/JWK machinery to buy here). `keyId` (first 16 hex chars of the SPKI DER's SHA-256) names
  * which key produced a given anchor's signature, carried alongside it in the `anchors` table, so a
  * verifier — including one with no private key and no database, using only a published public key
- * file — knows which of the current or previous public key it should check against.
+ * file — knows which of the current or previous public keys it should check against.
  */
 export class AnchorSigner {
   /**
@@ -23,15 +23,15 @@ export class AnchorSigner {
    * @param {import('node:crypto').KeyObject} [o.privateKey] Required to {@link sign}; omit for a
    *   verification-only instance (see {@link fromPublicFiles}).
    * @param {import('node:crypto').KeyObject} o.publicKey Current key; {@link keyId} is derived from it.
-   * @param {import('node:crypto').KeyObject|null} [o.previousPublicKey] Accepted for verifying
-   *   anchors signed before a rotation; not used for new signatures.
+   * @param {import('node:crypto').KeyObject[]} [o.previousPublicKeys] Accepted for verifying
+   *   anchors signed before a rotation, one per rotation still needed; not used for new signatures.
    */
-  constructor({ privateKey, publicKey, previousPublicKey = null }) {
+  constructor({ privateKey, publicKey, previousPublicKeys = [] }) {
     this.privateKey = privateKey ?? null;
     this.publicKey = publicKey;
     this.keyId = AnchorSigner.keyId(publicKey);
-    this.previousPublicKey = previousPublicKey;
-    this.previousKeyId = previousPublicKey ? AnchorSigner.keyId(previousPublicKey) : null;
+    /** @type {Map<string, import('node:crypto').KeyObject>} Every key whose signatures count, by id, the current one first. */
+    this.keys = new Map([publicKey, ...previousPublicKeys].map((key) => [AnchorSigner.keyId(key), key]));
   }
 
   /**
@@ -53,16 +53,14 @@ export class AnchorSigner {
   }
 
   /**
-   * Checks the signature against whichever configured public key (current or previous) matches
+   * Checks the signature against the configured public key (the current or any previous one) that matches
    * `anchor.keyId`. Never needs the private key or a database — an external verifier can do the
    * same with just the published public key(s) and the anchor's own fields.
    * @param {Anchor & { keyId: string, signature: string }} anchor
    * @returns {{ ok: boolean, reason: string|null }}
    */
   verify(anchor) {
-    const key = anchor.keyId === this.keyId ? this.publicKey
-      : anchor.keyId === this.previousKeyId ? this.previousPublicKey
-        : null;
+    const key = this.keys.get(anchor.keyId);
     if (!key) return { ok: false, reason: `signed by an unrecognised key "${anchor.keyId}"` };
     let ok;
     try {
@@ -79,27 +77,38 @@ export class AnchorSigner {
     return createHash('sha256').update(der).digest('hex').slice(0, 16);
   }
 
-  /** PEM (SPKI) of the current public key, for `.well-known/audit-anchor-key` and operator export. */
-  publicKeyPem() {
-    return /** @type {string} */ (this.publicKey.export({ type: 'spki', format: 'pem' }));
+  /** The public keys for `.well-known/audit-anchor-key` and operator export (PEM, SPKI), the current one first. */
+  publicKeys() {
+    return [...this.keys].map(([keyId, key]) => ({ keyId, algorithm: 'Ed25519', publicKey: /** @type {string} */ (key.export({ type: 'spki', format: 'pem' })) }));
   }
 
-  /** PEM of the previous public key, if configured. */
-  previousPublicKeyPem() {
-    return this.previousPublicKey ? /** @type {string} */ (this.previousPublicKey.export({ type: 'spki', format: 'pem' })) : null;
+  /**
+   * The previous public keys: one file with a PEM block per key, so a rotation appends the key it retires.
+   * @param {string|null} path
+   */
+  static #previousFrom(path) {
+    if (!path) return [];
+    const text = readFileSync(path, 'utf8');
+    const blocks = text.match(/-----BEGIN ([A-Z0-9 ]+)-----[^-]*-----END \1-----/g) ?? [];
+    if (blocks.length !== text.split('-----BEGIN ').length - 1) throw new Error(`${path} holds a damaged PEM block`);
+    if (blocks.length === 0) throw new Error(`${path} holds no public key`);
+    return blocks.map((pem) => {
+      const key = pem.startsWith('-----BEGIN PUBLIC KEY-----') ? createPublicKey(pem) : null;
+      if (key?.asymmetricKeyType !== 'ed25519') throw new Error(`${path} may hold Ed25519 public keys only`);
+      return key;
+    });
   }
 
   /**
    * Normal service operation: loads the private key and derives the current public key from it (no
-   * separate public-key file needs to be read or kept in sync), plus the previous public key for
-   * rotation, if configured.
+   * separate public-key file needs to be read or kept in sync), plus the previous public keys,
+   * if configured.
    * @param {{ privateKeyPath: string, previousPublicKeyPath?: string|null }} o
    */
   static fromFiles({ privateKeyPath, previousPublicKeyPath = null }) {
     const privateKey = createPrivateKey(readFileSync(privateKeyPath, 'utf8'));
     const publicKey = createPublicKey(privateKey);
-    const previousPublicKey = previousPublicKeyPath ? createPublicKey(readFileSync(previousPublicKeyPath, 'utf8')) : null;
-    return new AnchorSigner({ privateKey, publicKey, previousPublicKey });
+    return new AnchorSigner({ privateKey, publicKey, previousPublicKeys: AnchorSigner.#previousFrom(previousPublicKeyPath) });
   }
 
   /**
@@ -110,7 +119,6 @@ export class AnchorSigner {
    */
   static fromPublicFiles({ publicKeyPath, previousPublicKeyPath = null }) {
     const publicKey = createPublicKey(readFileSync(publicKeyPath, 'utf8'));
-    const previousPublicKey = previousPublicKeyPath ? createPublicKey(readFileSync(previousPublicKeyPath, 'utf8')) : null;
-    return new AnchorSigner({ publicKey, previousPublicKey });
+    return new AnchorSigner({ publicKey, previousPublicKeys: AnchorSigner.#previousFrom(previousPublicKeyPath) });
   }
 }

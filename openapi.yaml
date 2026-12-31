@@ -110,7 +110,7 @@ paths:
     get:
       operationId: atc-audit.anchorKey.get
       tags: [chain]
-      summary: Current (and previous) anchor-signing public key.
+      summary: Current (and previous) anchor-signing public keys.
       description: >-
         Registered outside the `/v1` prefix and outside the API-key auth boundary — this route
         is never gated by the `Authorization` header, even though it is not itself under `/v1`.
@@ -120,7 +120,7 @@ paths:
       x-stack-visibility: public
       responses:
         '200':
-          description: The signer's current and (if rotated) previous public key.
+          description: The signer's current public key and every previous one it still accepts.
           headers:
             Cache-Control:
               schema:
@@ -1023,9 +1023,9 @@ components:
       properties:
         current: { $ref: '#/components/schemas/AnchorKey' }
         previous:
-          oneOf:
-            - $ref: '#/components/schemas/AnchorKey'
-            - type: 'null'
+          type: array
+          description: Every rotated-out key this instance still accepts, in the order of its file; empty before the first rotation.
+          items: { $ref: '#/components/schemas/AnchorKey' }
 
     AnchorKey:
       type: object

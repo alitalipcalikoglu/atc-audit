@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -80,7 +80,7 @@ test('AnchorSigner: key rotation — a previous-key-signed anchor still verifies
   const oldSignature = oldSigner.sign(anchor);
   const oldAnchorRow = { ...anchor, keyId: oldSigner.keyId, signature: oldSignature };
 
-  const rotatedWithHistory = new AnchorSigner({ privateKey: newKeys.privateKey, publicKey: newKeys.publicKey, previousPublicKey: oldKeys.publicKey });
+  const rotatedWithHistory = new AnchorSigner({ privateKey: newKeys.privateKey, publicKey: newKeys.publicKey, previousPublicKeys: [oldKeys.publicKey] });
   assert.equal(rotatedWithHistory.verify(oldAnchorRow).ok, true, 'old anchor verifies via the configured previous key');
   const newAnchor = { seq: 2, hash: 'b'.repeat(64), at: 2000 };
   const newSignature = rotatedWithHistory.sign(newAnchor);
@@ -106,6 +106,46 @@ test('AnchorKeyGenerator + AnchorSigner.fromFiles/fromPublicFiles: real files ro
     assert.equal(verifier.keyId, service.keyId);
     assert.equal(verifier.verify({ ...anchor, keyId: service.keyId, signature }).ok, true);
     assert.equal(verifier.privateKey, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AnchorSigner: any number of rotations keep verifying from one file of previous public keys; a key that is not in it does not', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'audit-anchor-rotations-'));
+  try {
+    const previous = join(dir, 'previous.pem');
+    const { events } = serviceWith(testAnchorSigner());
+    const options = { maxBatch: 500, metaMaxBytes: 8_192, clockSkewMs: 300_000, atSkewPastMs: 0, verifyMaxRows: 100_000 };
+    const serviceOf = (/** @type {AnchorSigner} */ anchorSigner) => new AuditService({ events, redactor: new Redactor([]), options, anchorSigner });
+    /** @type {{ privatePath: string, publicPath: string }[]} */
+    const pairs = [];
+    for (let i = 0; i < 4; i++) {
+      if (i > 0) appendFileSync(previous, readFileSync(pairs[i - 1].publicPath));
+      pairs.push(new AnchorKeyGenerator(join(dir, `anchor-${i}`)).run());
+      const service = serviceOf(AnchorSigner.fromFiles({ privateKeyPath: pairs[i].privatePath, previousPublicKeyPath: i ? previous : null }));
+      events.append([record()]);
+      assert.ok(service.anchor(1000 + i));
+      const v = service.verify();
+      assert.deepEqual([v.ok, v.anchors.checked], [true, i + 1]);
+    }
+    const auditor = AnchorSigner.fromPublicFiles({ publicKeyPath: pairs[3].publicPath, previousPublicKeyPath: previous });
+    assert.equal(serviceOf(auditor).verify().ok, true);
+
+    writeFileSync(previous, [0, 2].map((i) => readFileSync(pairs[i].publicPath, 'utf8').trim()).join('\n'));
+    const v = serviceOf(AnchorSigner.fromFiles({ privateKeyPath: pairs[3].privatePath, previousPublicKeyPath: previous })).verify();
+    assert.equal(v.ok, false);
+    assert.deepEqual(v.anchors.invalid.map((a) => a.seq), [2]);
+
+    const load = () => AnchorSigner.fromFiles({ privateKeyPath: pairs[3].privatePath, previousPublicKeyPath: previous });
+    writeFileSync(previous, 'nothing');
+    assert.throws(load, /holds no public key/);
+    writeFileSync(previous, `-----BEGIN PUBLIC KEY-----\n${readFileSync(pairs[0].publicPath, 'utf8')}`);
+    assert.throws(load, /damaged PEM block/);
+    writeFileSync(previous, readFileSync(pairs[0].publicPath, 'utf8') + readFileSync(pairs[1].privatePath, 'utf8'));
+    assert.throws(load, /Ed25519 public keys only/);
+    writeFileSync(previous, generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ type: 'spki', format: 'pem' }));
+    assert.throws(load, /Ed25519 public keys only/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -219,7 +259,7 @@ test('6. key rotation / old anchor verification end to end through AuditService.
   events.append([record({ action: 'a.b' })]);
   service1.anchor(1000); // anchored under the old key
 
-  const rotatedSigner = new AnchorSigner({ privateKey: newKeys.privateKey, publicKey: newKeys.publicKey, previousPublicKey: oldKeys.publicKey });
+  const rotatedSigner = new AnchorSigner({ privateKey: newKeys.privateKey, publicKey: newKeys.publicKey, previousPublicKeys: [oldKeys.publicKey] });
   const service2 = new AuditService({ events, redactor: new Redactor([]), options: { maxBatch: 500, metaMaxBytes: 8_192, clockSkewMs: 300_000, atSkewPastMs: 0, verifyMaxRows: 100_000 }, anchorSigner: rotatedSigner });
   events.append([record({ action: 'a.c' })]);
   service2.anchor(2000); // anchored under the new key
@@ -295,7 +335,8 @@ test('GET /.well-known/audit-anchor-key: 404 when anchors are not configured, 20
   assert.equal(body.current.keyId, signer.keyId);
   assert.equal(body.current.algorithm, 'Ed25519');
   assert.match(body.current.publicKey, /^-----BEGIN PUBLIC KEY-----/);
-  assert.equal(body.previous.keyId, signer.previousKeyId);
+  assert.deepEqual([body.current, ...body.previous], signer.publicKeys());
+  assert.equal(body.previous.length, 1);
 });
 
 test('GET /v1/chain/anchors/latest: 404 with none written, 200 with the anchor after one', async (t) => {

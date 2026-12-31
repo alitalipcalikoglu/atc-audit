@@ -40,7 +40,7 @@ export function memoryDb() {
 export function testAnchorSigner({ withPrevious = false } = {}) {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const previous = withPrevious ? generateKeyPairSync('ed25519') : null;
-  return new AnchorSigner({ privateKey, publicKey, previousPublicKey: previous?.publicKey ?? null });
+  return new AnchorSigner({ privateKey, publicKey, previousPublicKeys: previous ? [previous.publicKey] : [] });
 }
 
 /**

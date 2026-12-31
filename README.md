@@ -72,7 +72,7 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | POST | `/v1/chain/acknowledgements` | admin | `{ seq, reason }`: acknowledge an event an older version could not store as it hashed it; see "Text that broke the chain". `201`. |
 | GET | `/v1/chain/anchors` | read | Anchors, newest first (`limit` ≤ 200, `cursor`; `{ items, nextCursor }`). |
 | GET | `/v1/chain/anchors/latest` | read | Most recent anchor; `404` if none written yet. |
-| GET | `/.well-known/audit-anchor-key` | none | Current (and previous, during rotation) Ed25519 public key, PEM — verify an anchor with no database and no private key. `404` when anchors are not configured. |
+| GET | `/.well-known/audit-anchor-key` | none | `{ current, previous: [...] }`: the current Ed25519 public key and every rotated-out one still accepted, PEM — verify an anchor with no database and no private key. `404` when anchors are not configured. |
 | POST | `/v1/holds` | admin | Legal hold `{ source?, from, to, reason }`: events with `at` in `[from, to)` are never purged. `201`. |
 | GET | `/v1/holds` | read | Holds, newest first (`limit` ≤ 200, `cursor`; `{ items, nextCursor }`). |
 | DELETE | `/v1/holds/:id` | admin | Release a hold; the next retention run may delete what it protected. |
@@ -150,18 +150,21 @@ the private key; the service derives its own public key from it — the public f
 publish, this service never reads it back.
 
 **Verifying independently of this service:** `GET /.well-known/audit-anchor-key` returns the current
-public key (and the previous one, during a rotation) as PEM, with each one's `keyId`. Given that,
+public key and the previous ones (`previous`, a list) as PEM, with each one's `keyId`. Given that,
 an anchor's own fields (`seq`, `hash`, `at`, `keyId`, `signature`), and `node:crypto`'s `verify(null,
 canonicalPayload, publicKey, signature)`, an external verifier needs neither this service's database
 nor its private key — `AnchorSigner.fromPublicFiles` in this repo is exactly that, usable standalone.
 
-**Key rotation:** generate a new pair under a new name, point `ANCHOR_PRIVATE_KEY_PATH` at it and
-`ANCHOR_PREVIOUS_PUBLIC_KEY_PATH` at the old public key, restart. New anchors sign with the new key;
-old anchors keep verifying against the previous key as long as that file stays configured. Remove
-`ANCHOR_PREVIOUS_PUBLIC_KEY_PATH` once you no longer need to verify anchors from before the rotation
-— removing it earlier makes every anchor signed under the old key unverifiable by this service (its
-`GET /v1/chain/verify` reports "unrecognised key"), though the signatures themselves remain valid
-against the old public key file if you kept a copy.
+**Key rotation:** generate a new pair under a new name, append the old public key to the file at
+`ANCHOR_PREVIOUS_PUBLIC_KEY_PATH` (`cat keys/anchor-public.pem >> keys/anchor-previous.pem`), point
+`ANCHOR_PRIVATE_KEY_PATH` at the new key and restart. That file holds one PEM block per rotated-out key,
+as many as you need; it may hold Ed25519 public keys only, anything else stops the start. New anchors sign
+with the new key; old anchors keep verifying as long as the key that signed them is in the file. Append,
+do not replace: anchors are never deleted, not even by retention, though verification only reads those of
+stored events, so a key can go once `RETENTION_DAYS` (the longest one, holds included) has passed since its
+rotation. Dropping it earlier makes every stored anchor it signed fail verification by this service
+("unrecognised key", also in the self-check), though the signatures themselves remain valid against the old
+public key file if you kept a copy.
 
 **External anchoring — what `ANCHOR_WEBHOOK_URL` does and does not give you.** Setting it makes
 `Anchorer` also `POST` each anchor to that URL, best-effort (a failure is logged, never blocks or
@@ -352,8 +355,8 @@ Back up the database file; the whole point of the chain is that a restore from a
 backup is detectable (`GET /v1/chain/verify` will report a gap) rather than silently wrong. Use
 `stack backup`/`stack restore` from the workspace root (see `atc-stack/docs/UPGRADE.md`) to do this
 consistently alongside the rest of the stack — when anchors are configured (`ANCHOR_PRIVATE_KEY_PATH`
-set), `stack backup` includes the anchor signing key pair (and the previous public key, during a
-rotation) in the same snapshot as the database, resolved from the real configured path, the same way
+set), `stack backup` includes the anchor signing key pair (and the file with the previous public
+keys) in the same snapshot as the database, resolved from the real configured path, the same way
 `atc-auth` backs up its JWT keys (see `atc-stack/docs/BACKUP.md`, "Anchor key backup semantics" — the exact
 path is not assumed to be `keys/`, and a path pointing outside this service's own folder is
 deliberately excluded rather than followed). On every start, before applying a pending migration to

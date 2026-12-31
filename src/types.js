@@ -40,7 +40,7 @@
  * @property {number} exportMaxRows
  * @property {number} verifyMaxRows
  * @property {string|null} anchorPrivateKeyPath        PEM, PKCS#8, Ed25519. Anchors are off when null.
- * @property {string|null} anchorPreviousPublicKeyPath  PEM SPKI of a key being rotated out.
+ * @property {string|null} anchorPreviousPublicKeyPath  PEM file with the SPKI public key of every rotated-out key that still has anchors stored.
  * @property {number} anchorIntervalMin
  * @property {string|null} anchorWebhookUrl
  * @property {number} anchorWebhookTimeoutMs

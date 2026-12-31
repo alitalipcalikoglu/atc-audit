@@ -9,7 +9,7 @@ import { dirname, resolve } from 'node:path';
  * the public file is for publishing/operator export (e.g. next to `.well-known/audit-anchor-key`'s
  * response); the running service derives its own public key from the private key file, it never
  * reads the public one back. Refuses to overwrite existing files: rotate by generating under a new
- * name and pointing `ANCHOR_PREVIOUS_PUBLIC_KEY_PATH` at the old public key.
+ * name and appending the old public key to the file at `ANCHOR_PREVIOUS_PUBLIC_KEY_PATH`.
  */
 export class AnchorKeyGenerator {
   /** @param {string} base Path prefix without extension. */
